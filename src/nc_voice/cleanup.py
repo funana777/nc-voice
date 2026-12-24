@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Deletes the app's own uploaded recordings after 48 hours.
 
-The ledger remembers every upload. A folder scan at start also finds our own
+The ledger remembers every upload. A folder scan in every run also finds our own
 recordings that the ledger missed (for example after a crash).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -88,10 +89,16 @@ class Ledger:
 
     def update_path(self, file_id: int, server: str, user_id: str, new_path: str) -> None:
         """Store the new place of a file that the user moved."""
+        self._replace(file_id, server, user_id, file_path=new_path)
+
+    def update_created_at(self, file_id: int, server: str, user_id: str, created_at: float) -> None:
+        """Correct a time that was taken from a wrong clock."""
+        self._replace(file_id, server, user_id, created_at=created_at)
+
+    def _replace(self, file_id: int, server: str, user_id: str, **changes: Any) -> None:
         with self._lock:
             self._write([
-                LedgerEntry(e.kind, e.file_id, new_path, e.created_at, e.server, e.user_id)
-                if self._same(e, file_id, server, user_id) else e
+                dataclasses.replace(e, **changes) if self._same(e, file_id, server, user_id) else e
                 for e in self._read()
             ])
 
@@ -136,15 +143,30 @@ def _orphan_pattern(retention: RetentionDesign) -> re.Pattern[str]:
     )
 
 
-def _delete_entry(ledger: Ledger, store: FileStore, entry: LedgerEntry) -> DeleteOutcome:
-    """Delete one recording, also if the user moved it."""
+def _upload_token(file_path: str, retention: RetentionDesign) -> str | None:
+    """The unique part "nc-voice-<32 hex>" of a recording's name."""
+    name = file_path.rpartition("/")[2]
+    match = re.search(re.escape(retention.upload_name_prefix) + r"[0-9a-f]{32}", name)
+    return match[0] if match else None
+
+
+def _delete_entry(ledger: Ledger, store: FileStore, entry: LedgerEntry, retention: RetentionDesign) -> DeleteOutcome:
+    """Delete one recording, also if the user moved it.
+
+    A file id alone does not prove that a file is ours: after a restored backup or a
+    new installation the server gives old ids to other files. So the name must match too.
+    """
     if store.delete_node_path(entry.file_path) is DeleteOutcome.DELETED:
         return DeleteOutcome.DELETED
-    moved_to = store.find_node_path(entry.file_id)
-    if moved_to is None:
+    found = store.find_node(entry.file_id)
+    if found is None:
         return DeleteOutcome.GONE
-    ledger.update_path(entry.file_id, entry.server, entry.user_id, moved_to)
-    return store.delete_node_path(moved_to)
+    token = _upload_token(entry.file_path, retention)
+    if found.is_dir or token is None or _upload_token(found.file_path, retention) != token:
+        log.warning("File %d is not our recording any more; it is left alone", entry.file_id)
+        return DeleteOutcome.GONE
+    ledger.update_path(entry.file_id, entry.server, entry.user_id, found.file_path)
+    return store.delete_node_path(found.file_path)
 
 
 def run_cleanup(ledger: Ledger, store: FileStore, *, server: str, user_id: str, now: float,
@@ -158,10 +180,14 @@ def run_cleanup(ledger: Ledger, store: FileStore, *, server: str, user_id: str, 
     cutoff = now - retention.retention_s
     try:
         for entry in ledger.entries():
-            if (entry.server, entry.user_id) != (server, user_id) or entry.created_at > cutoff:
+            if (entry.server, entry.user_id) != (server, user_id):
+                continue
+            if entry.created_at > now:  # the clock was ahead: the 48 hours start now
+                ledger.update_created_at(entry.file_id, server, user_id, now)
+            if entry.created_at > cutoff:
                 continue
             try:
-                outcome = _delete_entry(ledger, store, entry)
+                outcome = _delete_entry(ledger, store, entry, retention)
             except AuthError:
                 raise
             except NCError as exc:
@@ -221,16 +247,15 @@ class CleanupService:
         self._timer: int | None = None
         self._generation = 0  # a result from before stop()/start() is not reported
         self._running = False
-        self._scan_wanted = False  # the first run of an account scans the folder
+        self._auth_refused = False  # the last run ended with a 401
 
     def start(self, store: FileStore, server: str, user_id: str,
               on_auth_error: Callable[[], None] | None = None) -> None:
-        """Run now (with the folder scan) and then every cleanup_interval_s."""
+        """Run now and then every cleanup_interval_s."""
         self.stop()
         self._account = (store, server, user_id)
         self._on_auth_error = on_auth_error
-        self._scan_wanted = True
-        self._timer = self._scheduler.call_every(self._retention.cleanup_interval_s, self.run_now)
+        self._run_every(self._retention.cleanup_interval_s)
         self.run_now()
 
     def stop(self) -> None:
@@ -238,22 +263,28 @@ class CleanupService:
         self._generation += 1
         self._account = None
         self._on_auth_error = None
-        self._scan_wanted = False
+        self._auth_refused = False
         if self._timer is not None:
             self._scheduler.cancel(self._timer)
             self._timer = None
+
+    def _run_every(self, seconds: int) -> None:
+        if self._timer is not None:
+            self._scheduler.cancel(self._timer)
+        self._timer = self._scheduler.call_every(seconds, self.run_now)
 
     def run_now(self) -> None:
         """Start one run, unless one is still running or no account is set."""
         if self._running or self._account is None:
             return
         store, server, user_id = self._account
-        scan_folder, self._scan_wanted = self._scan_wanted, False
         generation = self._generation
         self._running = True
+        # Every run scans the folder: a recording that the ledger missed may still be too
+        # young now, or the server may be unreachable.
         self._runner.submit(
             lambda: run_cleanup(self._ledger, store, server=server, user_id=user_id, now=self._clock(),
-                                retention=self._retention, scan_folder=scan_folder),
+                                retention=self._retention, scan_folder=True),
             lambda report: self._finished(generation, report, None),
             lambda exc: self._finished(generation, None, exc),
         )
@@ -265,11 +296,13 @@ class CleanupService:
         elif report is not None:
             log.info("Cleanup: %s", report)
         if generation != self._generation:
-            if self._scan_wanted:  # start() was called while the old job was running
-                self.run_now()
+            self.run_now()  # start() may have been called while the old job was running
             return
-        if report is not None and report.aborted_auth:
-            on_auth_error = self._on_auth_error
-            self.stop()  # every further run would fail until the user logs in again
-            if on_auth_error is not None:
-                on_auth_error()
+        if report is None or report.aborted_auth == self._auth_refused:
+            return
+        # A 401 can pass, for example when the server's user directory is down for a moment.
+        # So keep trying, but rarely, and tell the user only the first time.
+        self._auth_refused = report.aborted_auth
+        self._run_every(self._retention.auth_retry_s if self._auth_refused else self._retention.cleanup_interval_s)
+        if self._auth_refused and self._on_auth_error is not None:
+            self._on_auth_error()

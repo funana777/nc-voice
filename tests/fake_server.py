@@ -76,6 +76,7 @@ class FakeNextcloud:
         user_id: str = "alice",
         login_name: str = "alice@example.com",
         base_path: str = "",
+        drop_writes_on_used_connections: bool = False,
     ) -> None:
         self.task_types = {p.value for p in config.REQUIRED_PARTS} if task_types is None else set(task_types)
         self.assistant_enabled = assistant_enabled
@@ -93,6 +94,8 @@ class FakeNextcloud:
         self.login_name = login_name
         self.app_password = "APPPW-" + secrets.token_hex(12)
         self.base_path = base_path
+        # like a kept connection that died when the computer changed networks
+        self.drop_writes_on_used_connections = drop_writes_on_used_connections
 
         self.requests: list[Request] = []
         self.files: dict[str, tuple[int, bytes, float]] = {}
@@ -167,6 +170,7 @@ class _Handler(BaseHTTPRequestHandler):
     nc: FakeNextcloud
     protocol_version = "HTTP/1.1"
     timeout = 20
+    used = False  # this connection has served a request
 
     def log_message(self, *_args: object) -> None:
         pass
@@ -208,6 +212,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         nc = self.nc
         self.body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        used, self.used = self.used, True
+        if used and nc.drop_writes_on_used_connections and self.command in ("PUT", "POST"):
+            self.close_connection = True
+            return
         with nc.lock:
             nc.requests.append(Request(self.command, self.path, self.headers, self.body))
             url = urlsplit(self.path)
@@ -374,6 +382,7 @@ class _Handler(BaseHTTPRequestHandler):
         turn = {
             "transcript": "What is on my calendar?", "answer": "You have two meetings.", "audio": MP3,
             "audio_mime": "audio/mpeg", "pending_actions": None, "fail": None,
+            "undelivered": False,  # the task is done, but text to speech failed: no answer, ever
             **(nc.turn_script.pop(0) if nc.turn_script else {}),
         }
         task_id = nc.next_id()
@@ -395,6 +404,8 @@ class _Handler(BaseHTTPRequestHandler):
             task["polls"] += 1
             return self._raw(417, {"task_status": min(task["polls"], 3), "slow_pickup": False})
         session["task"] = None
+        if turn["undelivered"]:
+            return self._raw(417, {"task_status": 3, "slow_pickup": False})
         if turn["fail"]:
             return self._raw(400, {"error": "task_failed_or_canceled", "task_status": 4,
                                    "userFacingErrorMessage": None, **turn["fail"]})

@@ -465,3 +465,61 @@ def test_a_new_conversation_closes_a_dialog_over_the_microphone_state(ui):
     assert ui.window.get_visible_dialog() is not None
     ui.window.conversation_started(StartSource.WAKE_WORD)
     assert iterate(lambda: ui.window.get_visible_dialog() is None)
+
+
+def test_a_new_conversation_closes_every_dialog(ui):
+    from gi.repository import Adw, Gtk
+
+    present(ui.window)
+    for text in ("Settings", "Question"):
+        Adw.Dialog(child=Gtk.Label(label=text)).present(ui.window)
+        iterate(timeout=0.2)
+    ui.window.conversation_started(StartSource.WAKE_WORD)
+    assert iterate(lambda: ui.window.get_visible_dialog() is None)
+
+
+def test_escape_stops_a_conversation_also_under_a_dialog(ui):
+    from gi.repository import Adw, Gtk
+
+    present(ui.window)
+    ui.window.stage_changed(Stage.LISTENING, False)
+    Adw.Dialog(child=Gtk.Label(label="Late question")).present(ui.window)
+    iterate(timeout=0.2)
+    ui.window.activate_action("win.stop", None)
+    assert ui.log == [("stop", StopSource.ESCAPE)]
+
+
+# ---- screen reader ---------------------------------------------------------
+@pytest.fixture
+def spoken(monkeypatch):
+    """What a screen reader would say. Checked at GTK's own function."""
+    from gi.repository import Gtk
+
+    said = []
+    real_context = SimpleNamespace(__gtype__=SimpleNamespace(name="GtkAtSpiContext"))
+    monkeypatch.setattr(Gtk.Accessible, "get_at_context", lambda _self: real_context)
+    monkeypatch.setattr(Gtk.Accessible, "announce", lambda _self, text, _priority: said.append(text))
+    return said
+
+
+def test_nothing_is_spoken_into_the_microphone(ui, spoken):
+    ui.window.stage_changed(Stage.STARTING, False)
+    ui.window.stage_changed(Stage.LISTENING, False)
+    ui.window.stage_changed(Stage.LISTENING, True)
+    assert spoken == []
+    ui.window.stage_changed(Stage.THINKING, False)
+    assert spoken == ["Thinking"]
+
+
+def test_login_steps_and_errors_are_spoken(ui, spoken):
+    login = start_login(ui)
+    assert spoken == ["Continue in your browser…"]
+    login.done(None, AppError(ErrorKind.NETWORK, "Cannot reach your Nextcloud server."))
+    assert spoken[1:] == ["Cannot reach your Nextcloud server."]
+
+
+def test_screen_reader_setting_is_optional(monkeypatch):
+    from nc_voice.ui import a11y
+
+    monkeypatch.setattr(a11y, "_SCHEMA", "org.example.missing")
+    assert a11y.screen_reader_on() is False

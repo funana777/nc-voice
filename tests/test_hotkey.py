@@ -152,3 +152,24 @@ def test_unavailable_without_gnome(run, tmp_path):
         "print(json.dumps([hotkey.available(), hotkey.current()]))",
         GSETTINGS_SCHEMA_DIR=str(tmp_path / "empty"),
     ) == [False, None]
+
+
+def test_damaged_paths_of_other_shortcuts_do_not_end_the_app(run):
+    """GLib aborts the process for such a path."""
+    damaged = ["", "custom0", "/a//b/", "/no/end"]
+    assert run(
+        f"damaged = {damaged!r}\n"
+        "media().set_strv('custom-keybindings', damaged)\n"
+        "conflicts = hotkey.install('/opt/nc-voice --toggle')\n"
+        "print(json.dumps([conflicts, paths(), hotkey.current()]))"
+    ) == [[], [*damaged, config.HOTKEY_DCONF_PATH], config.HOTKEY_DEFAULT]
+
+
+def test_update_command_changes_only_an_installed_shortcut(run):
+    assert run(
+        "hotkey.update_command('/new --toggle')\n"
+        "before = [paths(), entry(config.HOTKEY_DCONF_PATH)]\n"
+        "hotkey.install('/old --toggle', config.HOTKEY_ALTERNATIVE)\n"
+        "hotkey.update_command('/new --toggle')\n"
+        "print(json.dumps([before, entry(config.HOTKEY_DCONF_PATH)]))"
+    ) == [[[], ["", "", ""]], [config.HOTKEY_NAME, "/new --toggle", config.HOTKEY_ALTERNATIVE]]

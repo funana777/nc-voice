@@ -174,8 +174,22 @@ refresh_cache() { # cache-file command...
     "$@" >/dev/null 2>&1 || printf 'Note: %s failed. This is harmless.\n' "$1"
 }
 
+# No new icon cache: other installers do not refresh it, and then their icons do not
+# show up. Without one, the desktop reads the folders.
+refresh_icons() {
+    if in_manifest cache "$ICON_CACHE" -; then # made by an older version of this script
+        rm -f -- "$ICON_CACHE"
+        grep -Fxv -- "cache"$'\t'"$ICON_CACHE"$'\t'"-" "$MANIFEST" >"$WORK/manifest"
+        cat -- "$WORK/manifest" >"$MANIFEST"
+    fi
+    if [[ -f "$ICON_CACHE" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true
+    fi
+    touch -c -- "$ICONS_DIR" # tells the desktop to read the folder again
+}
+
 refresh_caches() {
-    refresh_cache "$ICON_CACHE" gtk-update-icon-cache -f -t "$ICONS_DIR"
+    refresh_icons
     refresh_cache "$DESKTOP_CACHE" update-desktop-database "$APPS_DIR"
 }
 
@@ -329,8 +343,7 @@ do_uninstall() {
 
     # Caches: delete one we created if nothing else needs it, else refresh it.
     if [[ -f "$ICON_CACHE" ]]; then
-        if in_manifest cache "$ICON_CACHE" - \
-            && ! find "$ICONS_DIR" -type f ! -path "$ICON_CACHE" ! -name "$APP_ID*.svg" -print -quit | grep -q .; then
+        if in_manifest cache "$ICON_CACHE" -; then # made by an older version of this script
             remove "$ICON_CACHE"
         elif ((!DRY_RUN)) && command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true

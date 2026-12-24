@@ -67,6 +67,7 @@ class StopSource(enum.Enum):
     WINDOW_CLOSE = "window_close"
     QUIT = "quit"
     LOGOUT = "logout"
+    SCREEN_LOCK = "screen_lock"
 
 
 class VadEvent(enum.Enum):
@@ -100,6 +101,7 @@ class Earcon(enum.Enum):
     GOT_IT = "got_it"  # the moment the user stops talking
     GOODBYE = "goodbye"  # the conversation ends normally
     ATTENTION = "attention"  # the agent waits for Confirm / Cancel
+    LISTENING = "listening"  # with a screen reader: the microphone opens now
     ERROR = "error"  # the conversation ends with an error
 
 
@@ -129,6 +131,8 @@ class ErrorKind(enum.Enum):
     TLS = "tls"  # certificate not trusted
     NETWORK = "network"  # offline, DNS, connection refused, timeout
     TIMEOUT = "timeout"  # generation did not finish within generation_timeout_s
+    ANSWER_LOST = "answer_lost"  # the task finished, but the server never stored its answer
+    WRONG_ADDRESS = "wrong_address"  # login: no Nextcloud at the address
     SERVER = "server"  # 5xx or unexpected 4xx
     SERVER_BUSY = "server_busy"  # 400 session_already_thinking
     TASK_FAILED = "task_failed"  # 400 task_failed_or_canceled
@@ -257,6 +261,8 @@ class NetworkDesign:
     retry_methods: tuple[str, ...]  # POST/PUT are never retried
     retry_after_max_s: float  # longest wait for a server's Retry-After (it cannot be cancelled)
     server_check_max_age_s: float  # re-check server parts after this
+    undelivered_answer_wait_s: float  # the task is done, but its answer does not arrive
+    revoke_timeout_s: float  # logging out does not wait longer for the server
 
 
 @dataclass(frozen=True)
@@ -264,6 +270,7 @@ class RetentionDesign:
     retention_s: int  # 48 h
     cleanup_interval_s: int  # while running
     upload_name_prefix: str  # our uploads: "<server date> <prefix><uuid hex>.<ext>"
+    auth_retry_s: int  # next run after a 401: Nextcloud slows down clients with many failed logins
 
 
 @dataclass(frozen=True)
@@ -282,6 +289,7 @@ class WakeWordDesign:
     sample_rate: int
     chunk_ms: int  # appsink buffer size fed to Vosk
     cooldown_ms: int  # ignore detections this long after a conversation ended
+    mic_retry_s: tuple[int, ...]  # waits after microphone errors; the last one repeats
 
 
 @dataclass(frozen=True)
@@ -491,12 +499,20 @@ class ServerError(NCError):
     kind = ErrorKind.SERVER
 
 
+class WrongAddressError(ServerError):
+    kind = ErrorKind.WRONG_ADDRESS
+
+
 class ServerBusyError(NCError):
     kind = ErrorKind.SERVER_BUSY
 
 
 class GenerationTimeout(NCError):
     kind = ErrorKind.TIMEOUT
+
+
+class AnswerLostError(NCError):
+    kind = ErrorKind.ANSWER_LOST
 
 
 class ProtocolError(NCError):
@@ -849,8 +865,9 @@ class FileStore(Protocol):
         """WebDAV DELETE of '/<uid>/files/<path>'. 404 -> GONE.
         Raises AuthError / NetworkError / ServerError."""
 
-    def find_node_path(self, file_id: int) -> str | None:
-        """WebDAV SEARCH by oc:fileid; None if not found."""
+    def find_node(self, file_id: int) -> RemoteFile | None:
+        """WebDAV SEARCH by oc:fileid; None if not found. A server can give an old id to
+        another file or folder, so check the result before deleting it."""
 
     def assistant_folder_path(self) -> str:
         """GET api/v1/assistant-folder-path -> '/<uid>/files/<folder>'."""

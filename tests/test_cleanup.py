@@ -17,6 +17,7 @@ NOW = 2_000_000_000.0
 SERVER, USER = "https://nc", "alice"
 FOLDER = "/alice/files/Assistant"
 HEX = "0123456789abcdef" * 2
+OURS = f"{FOLDER}/2026-12-20_10.11.12 nc-voice-{HEX}.wav"
 
 
 def entry(file_id, age_h, *, path=None, server=SERVER, user=USER):
@@ -122,19 +123,46 @@ def test_gone_file_is_searched_by_id_and_then_forgotten():
 
 
 def test_moved_file_is_found_and_deleted():
-    ledger, store = Ledger(), FakeFileStore({"/alice/files/Music/x.wav": (1, 0)})
-    ledger.add(entry(1, 50))
+    ledger, store = Ledger(), FakeFileStore({f"/alice/files/Music/my nc-voice-{HEX}.wav": (1, 0)})
+    ledger.add(entry(1, 50, path=OURS))
     assert clean(ledger, store).deleted == 1
     assert store.files == {} and ids(ledger) == []
 
 
 def test_moved_file_keeps_its_new_path_when_the_delete_fails():
-    new_path = "/alice/files/Music/x.wav"
+    new_path = f"/alice/files/Music/my nc-voice-{HEX}.wav"
     ledger, store = Ledger(), FakeFileStore({new_path: (1, 0)})
     store.path_errors[new_path] = NetworkError("offline")
-    ledger.add(entry(1, 50))
+    ledger.add(entry(1, 50, path=OURS))
     assert clean(ledger, store).kept_for_retry == 1
     assert ledger.entries()[0].file_path == new_path
+
+
+@pytest.mark.parametrize("path, is_dir, ledger_path", [
+    ("/alice/files/Documents/thesis.odt", False, None),
+    ("/alice/files/Documents/thesis.odt", False, f"{FOLDER}/1.wav"),  # no token in the ledger
+    (f"/alice/files/nc-voice-{HEX[::-1]}.wav", False, None),
+    (f"/alice/files/nc-voice-{HEX}", True, None),
+    ("/alice/files/Photos", True, None),
+])
+def test_file_id_that_belongs_to_something_else_now_is_left_alone(path, is_dir, ledger_path):
+    ledger, store = Ledger(), FakeFileStore()
+    (store.dirs if is_dir else store.files)[path] = (1, 0)
+    ledger.add(entry(1, 50, path=ledger_path or OURS))
+    report = clean(ledger, store)
+    assert (report.deleted, report.gone) == (0, 1)
+    assert path in {**store.dirs, **store.files} and ids(ledger) == []
+
+
+def test_entry_from_a_clock_that_was_ahead_expires_48_hours_from_now():
+    ledger, path = Ledger(), f"{FOLDER}/1.wav"
+    store = FakeFileStore({path: (1, 0)})
+    ledger.add(entry(1, -24 * 365))
+    ledger.add(entry(1, -24 * 365, user="bob"))
+    clean(ledger, store)
+    assert [e.created_at for e in ledger.entries()] == [NOW, NOW + 24 * 365 * HOUR]
+    assert run_cleanup(ledger, store, server=SERVER, user_id=USER, now=NOW + 48 * HOUR).deleted == 1
+    assert store.files == {}
 
 
 def test_network_and_server_errors_keep_only_the_failed_entry():
@@ -234,7 +262,7 @@ def scans(store):
     return sum(1 for call in store.calls if call[0] == "list_folder")
 
 
-def test_service_scans_first_and_then_runs_every_interval():
+def test_service_scans_the_folder_now_and_every_interval():
     ledger, store, scheduler, runner = Ledger(), FakeFileStore(), FakeScheduler(), ImmediateRunner()
     now = [NOW]
     service = CleanupService(ledger, runner, scheduler, clock=lambda: now[0])
@@ -246,11 +274,21 @@ def test_service_scans_first_and_then_runs_every_interval():
     scheduler.advance(config.RETENTION.cleanup_interval_s * 1000 - 1)
     assert runner.submitted == 1
     scheduler.advance(1)
-    assert (runner.submitted, scans(store), ids(ledger)) == (2, 1, [])
+    assert (runner.submitted, scans(store), ids(ledger)) == (2, 2, [])
     service.stop()
     scheduler.advance(10 * HOUR * 1000)
     service.run_now()
     assert runner.submitted == 2
+
+
+def test_recording_missing_in_the_ledger_is_deleted_without_a_restart():
+    store, scheduler, now = FakeFileStore({OURS: (1, NOW - 47 * HOUR)}), FakeScheduler(), [NOW]
+    service = CleanupService(Ledger(), ImmediateRunner(), scheduler, clock=lambda: now[0])
+    service.start(store, SERVER, USER)
+    assert store.files
+    now[0] += 2 * HOUR
+    scheduler.advance(config.RETENTION.cleanup_interval_s * 1000)
+    assert store.files == {}
 
 
 def test_service_never_overlaps():
@@ -276,13 +314,21 @@ def test_service_runs_the_new_account_after_the_old_job():
     assert scheduler.pending == 1
 
 
-def test_service_reports_an_auth_error_once_and_stops():
+def test_service_reports_an_auth_error_once_and_tries_again_later():
     scheduler, runner, store, calls = FakeScheduler(), ImmediateRunner(), FakeFileStore(), []
     store.fail_auth()
     service = CleanupService(Ledger(), runner, scheduler, clock=lambda: NOW)
     service.start(store, SERVER, USER, on_auth_error=lambda: calls.append(1))
-    scheduler.advance(10 * HOUR * 1000)
-    assert (calls, runner.submitted, scheduler.pending) == ([1], 1, 0)
+    scheduler.advance(10 * HOUR * 1000)  # few tries: the server slows down clients with failed logins
+    assert (calls, runner.submitted, scheduler.pending) == ([1], 3, 1)
+    store.error = None
+    scheduler.advance(2 * HOUR * 1000)
+    assert runner.submitted == 4
+    scheduler.advance(config.RETENTION.cleanup_interval_s * 1000)  # back to normal
+    assert (calls, runner.submitted) == ([1], 5)
+    store.fail_auth()
+    scheduler.advance(config.RETENTION.cleanup_interval_s * 1000)
+    assert (calls, runner.submitted) == ([1, 1], 6)
 
 
 def test_auth_error_after_logout_is_not_reported():

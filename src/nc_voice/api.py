@@ -10,6 +10,9 @@ Rules that keep credentials and the user's files safe:
   state-changing request because of a redirect.
 * ``generate`` schedules work although it is a GET. It uses its own connection
   without any retry.
+* PUT and POST use a new connection each time. They cannot be repeated safely, so
+  they must not start on a kept connection that died unnoticed, for example when
+  the computer changed to another Wi-Fi.
 * WebDAV URLs are built only from node paths inside the logged-in user's files.
 * Log messages and exception details never contain passwords, tokens or bodies.
 """
@@ -19,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 import uuid
@@ -32,10 +36,12 @@ from xml.sax.saxutils import escape
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 from . import config
 from .types import (
+    AnswerLostError,
     Attachment,
     AssistantNotInstalledError,
     AuthError,
@@ -67,6 +73,7 @@ _API = "/ocs/v2.php/apps/assistant/api/v1"
 _DAV_FILES = "/remote.php/dav/files/"
 _NS = {"d": "DAV:", "oc": "http://owncloud.org/ns"}
 _MAX_REDIRECTS = 5
+_TASK_SUCCESSFUL = 3  # OCP\TaskProcessing\Task::STATUS_SUCCESSFUL
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 
@@ -121,6 +128,11 @@ def _session(design: NetworkDesign, retries: Retry | int) -> requests.Session:
     return session
 
 
+def plain_http_session(design: NetworkDesign = config.NETWORK) -> requests.Session:
+    """Session with our User-Agent and without any retry."""
+    return _session(design, 0)
+
+
 def make_http_session(design: NetworkDesign = config.NETWORK) -> requests.Session:
     """Session with our User-Agent and urllib3 retries for idempotent methods only."""
     return _session(
@@ -149,6 +161,19 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _connection_lost(exc: requests.exceptions.SSLError) -> bool:
+    """True if the connection ended during the TLS handshake, for example because the
+    server restarts. Everything else (untrusted certificate, damaged certificate
+    file...) is a real TLS problem that does not go away by waiting."""
+    lost = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError, ConnectionError, TimeoutError)
+    cause: Any = exc
+    while isinstance(cause, BaseException):  # requests > MaxRetryError.reason > urllib3 SSLError > ssl error
+        if isinstance(cause, lost):
+            return True
+        cause = getattr(cause, "reason", None) if isinstance(cause, MaxRetryError) else next(iter(cause.args), None)
+    return False
 
 
 def request(
@@ -192,6 +217,8 @@ def request(
                 allow_redirects=False, **kw,
             )
         except requests.exceptions.SSLError as exc:
+            if _connection_lost(exc):
+                raise NetworkError(f"cannot reach {host}: connection lost during the TLS handshake") from exc
             raise TLSError(f"TLS error for {host}") from exc
         except requests.exceptions.RequestException as exc:
             raise NetworkError(f"cannot reach {host}: {type(exc).__name__}") from exc
@@ -369,7 +396,7 @@ class NCClient:
         name = "retrying" if retries else "plain"
         session = getattr(self._local, name, None)
         if session is None:
-            session = make_http_session(self._design) if retries else _session(self._design, 0)
+            session = (make_http_session if retries else plain_http_session)(self._design)
             setattr(self._local, name, session)
         return session
 
@@ -382,6 +409,9 @@ class NCClient:
         read_timeout: float | None = None,
         **kw: Any,
     ) -> requests.Response:
+        if session is None and method in ("PUT", "POST"):
+            with make_http_session(self._design) as fresh:
+                return self._call(method, path, session=fresh, read_timeout=read_timeout, **kw)
         return request(
             session or self._http(retries=True), method, self._server + path, verify=self._verify,
             auth=self._auth, timeout=(self._design.connect_timeout_s, read_timeout or self._design.read_timeout_s),
@@ -463,21 +493,25 @@ class NCClient:
         params = {"sessionId": session_id}
         if agency_confirm is not None:
             params["agencyConfirm"] = agency_confirm
-        with _session(self._design, 0) as once:
+        with plain_http_session(self._design) as once:
             response = self._call("GET", f"{_CHAT}/generate", session=once, params=params, follow_redirects=False)
         if response.status_code == 400 and _error_code(response) == "session_already_thinking":
             raise ServerBusyError("generate: session_already_thinking", status=400, code="session_already_thinking")
         return _need_int(json_object(_expect(response, "generate")), "taskId")
 
-    def check_generation(self, task_id: int, session_id: int) -> ChatMessage | None:
-        """Ask once for the answer; None means keep waiting. No built-in retries,
-        so that ``wait_for_generation`` stays cancellable."""
+    def check_generation(self, task_id: int, session_id: int) -> ChatMessage | int:
+        """Ask once for the answer. A number means keep waiting: it is the server's
+        ``task_status`` (0 if unknown). No built-in retries, so that
+        ``wait_for_generation`` stays cancellable."""
         response = self._call(
             "GET", f"{_CHAT}/check_generation", session=self._http(retries=False),
             params={"taskId": task_id, "sessionId": session_id},
         )
         if response.status_code == 417:
-            return None
+            try:
+                return _to_int(json_object(response).get("task_status")) or 0
+            except ProtocolError:
+                return 0
         if response.status_code == 400 and _error_code(response) == "task_failed_or_canceled":
             body = json_object(response)
             message = body.get("userFacingErrorMessage")
@@ -492,13 +526,18 @@ class NCClient:
 
     def wait_for_generation(self, task_id: int, session_id: int, cancel: CancelToken) -> ChatMessage:
         """Poll until the answer is there. Network errors and gateway errors are
-        waited out until ``generation_timeout_s``."""
+        waited out until ``generation_timeout_s``.
+
+        A finished task without an answer is normal while the server creates the speech.
+        If that fails, the server never stores the answer and says "finished" for ever.
+        So after ``undelivered_answer_wait_s`` this raises AnswerLostError."""
         deadline = time.monotonic() + self._design.generation_timeout_s
+        lost_at: float | None = None
         while True:
             _raise_if_cancelled(cancel)
-            message = None
+            answer: ChatMessage | int = 0
             try:
-                message = self.check_generation(task_id, session_id)
+                answer = self.check_generation(task_id, session_id)
             except NetworkError as exc:
                 log.info("polling task %s: %s; trying again", task_id, exc.detail)
             except ServerError as exc:
@@ -506,9 +545,14 @@ class NCClient:
                     raise
                 log.info("polling task %s: HTTP %s; trying again", task_id, exc.status)
             _raise_if_cancelled(cancel)
-            if message is not None:
-                return message
-            remaining = deadline - time.monotonic()
+            if isinstance(answer, ChatMessage):
+                return answer
+            now = time.monotonic()
+            if answer == _TASK_SUCCESSFUL and lost_at is None:
+                lost_at = now + self._design.undelivered_answer_wait_s
+            if lost_at is not None and now >= lost_at:
+                raise AnswerLostError(f"task {task_id} is finished, but the server has no answer")
+            remaining = deadline - now
             if remaining <= 0:
                 raise GenerationTimeout(f"task {task_id} did not finish in time")
             cancel.wait(min(self._design.poll_interval_s, remaining))
@@ -623,6 +667,7 @@ class NCClient:
             except NCError as exc:
                 log.warning("check_session failed, using the actions of the answer: %s", exc.detail)
                 actions = message.pending_actions or ()
+            _raise_if_cancelled(cancel)  # after a stop nobody would delete the file
         except BaseException:
             if path is not None:  # nobody else knows about this file
                 path.unlink(missing_ok=True)
@@ -657,13 +702,18 @@ class NCClient:
             log.warning("no spoken answer: %s", exc.detail)
             return None, None
         path = answer_dir / f"{uuid.uuid4().hex}.{config.ANSWER_MIME_EXT.get(mime, 'bin')}"
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(data)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+            config.ensure_private_dirs(answer_dir)  # a cleaning tool may have removed the cache
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as file:
+                    file.write(data)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+        except OSError as exc:  # for example a full disk: the text still counts
+            log.warning("cannot save the spoken answer: %s", exc.strerror)
+            return None, None
         return path, mime
 
     # --- WebDAV ---------------------------------------------------------------
@@ -700,8 +750,8 @@ class NCClient:
         _expect(response, "DELETE", 200, 204)
         return DeleteOutcome.DELETED
 
-    def find_node_path(self, file_id: int) -> str | None:
-        """Where the file with this id is now, or None."""
+    def find_node(self, file_id: int) -> RemoteFile | None:
+        """The file or folder that has this id now, or None."""
         scope = escape(f"/files/{quote(self.user_id, safe='')}")
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -716,7 +766,7 @@ class NCClient:
         )
         for entry in self._parse_multistatus(_expect(response, "SEARCH", 207).content):
             if entry.file_id == file_id:
-                return entry.file_path
+                return entry
         return None
 
     def list_folder(self, folder_path: str) -> list[RemoteFile]:

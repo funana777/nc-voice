@@ -92,10 +92,12 @@ class TestProcess:
         assert process.wait(10) == 0, log()
         assert "Traceback" not in log()
 
-    def test_sigterm_quits_cleanly(self, background):
+    # SIGHUP: the terminal that started the app was closed.
+    @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+    def test_signal_quits_cleanly(self, background, number):
         process, log = background
         wait_for(owns_name)
         assert run("--background").returncode == 0  # answered: the first one has started
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(number)
         assert process.wait(10) == 0, log()
         assert "Traceback" not in log()

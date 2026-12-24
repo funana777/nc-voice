@@ -40,7 +40,8 @@ from gi.repository import GLib, Gst  # noqa: E402
 
 from . import config  # noqa: E402
 from .audio import mic_source_description  # noqa: E402
-from .types import AppError, ErrorKind, TaskRunner, WakeWordDesign, WakeWordStatus  # noqa: E402
+from .types import AppError, ErrorKind, Scheduler, TaskRunner, WakeWordDesign, WakeWordStatus  # noqa: E402
+from .worker import GLibScheduler  # noqa: E402
 
 Gst.init(None)
 
@@ -315,6 +316,7 @@ class WakeWordListener:
         self._pipeline: Gst.Element | None = None
         self._bus: Gst.Bus | None = None
         self._sample_handler = 0
+        self.got_audio = False  # the microphone really worked
 
     @property
     def running(self) -> bool:
@@ -363,6 +365,7 @@ class WakeWordListener:
         if sample is None or self._pipeline is not pipeline:
             return Gst.FlowReturn.OK
         buffer = sample.get_buffer()
+        self.got_audio = True
         try:
             if spotter.feed(buffer.extract_dup(0, buffer.get_size())):
                 self._to_main(pipeline, self._on_detected)
@@ -387,7 +390,6 @@ class WakeWordListener:
             self._fail(ErrorKind.MIC_UNAVAILABLE, "the microphone stream ended")
 
     def _fail(self, kind: ErrorKind, detail: str) -> None:
-        log.error("Wake word stopped: %s", detail)
         self.stop()
         self._on_error(AppError(kind, config.ERROR_MESSAGES[kind], detail))
 
@@ -396,7 +398,8 @@ class WakeWordService:
     """The wake word as the app and the preferences see it. MAIN THREAD.
 
     ``status`` is LISTENING only while the microphone is open. While the model is
-    loading the status is LOADING, or PAUSED if ``pause`` was called.
+    loading the status is LOADING, or PAUSED if ``pause`` was called. After a microphone
+    error the status is ERROR, and the microphone is tried again (``mic_retry_s``).
     """
 
     def __init__(
@@ -407,8 +410,10 @@ class WakeWordService:
         design: WakeWordDesign = config.WAKE_WORD,
         source_desc: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        scheduler: Scheduler | None = None,
     ) -> None:
         self._runner = runner
+        self._scheduler = scheduler or GLibScheduler()
         self._on_detected = on_detected
         self._design = design
         self._source_desc = source_desc
@@ -422,6 +427,8 @@ class WakeWordService:
         self._model: Any = None
         self._listener: WakeWordListener | None = None
         self._ignore_until = float("-inf")
+        self._retry: int | None = None  # timer after a microphone error
+        self._failures = 0  # microphone errors without any audio in between
 
     @property
     def status(self) -> WakeWordStatus:
@@ -442,6 +449,7 @@ class WakeWordService:
         if self._status is WakeWordStatus.DOWNLOADING:
             return self._status
         self._paused = False
+        self._failures = 0
         if self._model is None and not self._loading:
             missing = None
             if not vosk_available():
@@ -505,6 +513,7 @@ class WakeWordService:
     # -- internals --------------------------------------------------------
 
     def _listen(self) -> None:
+        self._cancel_retry()
         if self._listener is not None:
             return
         if self._model is None:
@@ -520,9 +529,15 @@ class WakeWordService:
             self._set_status(WakeWordStatus.LISTENING)
 
     def _halt(self) -> None:
+        self._cancel_retry()
         listener, self._listener = self._listener, None
         if listener is not None:
             listener.stop()
+
+    def _cancel_retry(self) -> None:
+        if self._retry is not None:
+            self._scheduler.cancel(self._retry)
+            self._retry = None
 
     def _load(self) -> None:
         if self._loading or self._model is not None:
@@ -558,8 +573,17 @@ class WakeWordService:
         log.info("Wake word heard")
         self._on_detected()
 
-    def _listener_failed(self, _error: AppError) -> None:
-        self._listener = None
+    def _listener_failed(self, error: AppError) -> None:
+        listener, self._listener = self._listener, None
+        if listener is not None and listener.got_audio:
+            self._failures = 0
+        log.log(logging.DEBUG if self._failures else logging.ERROR, "Wake word stopped: %s", error.detail)
+        if error.kind is ErrorKind.MIC_UNAVAILABLE:
+            # Often short: a microphone was unplugged, or the sound server restarts.
+            waits = self._design.mic_retry_s
+            wait_s = waits[min(self._failures, len(waits) - 1)]
+            self._failures += 1
+            self._retry = self._scheduler.call_later(wait_s * 1000, self._listen)
         self._set_status(WakeWordStatus.ERROR)
 
     def _set_status(self, status: WakeWordStatus) -> None:

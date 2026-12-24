@@ -57,3 +57,20 @@ def test_disabled_by_the_desktop_counts_as_off(entry):
     autostart.set_enabled(True, "/usr/bin/nc-voice")
     entry.write_text(entry.read_text().replace("enabled=true", "enabled=false"))
     assert not autostart.is_enabled()
+
+
+def test_update_command_changes_only_an_existing_entry(xdg_dirs):
+    path = autostart._path()
+    autostart.update_command("/new/nc-voice")
+    assert not path.exists()
+
+    autostart.set_enabled(True, "/old/nc-voice")
+    key = "X-GNOME-Autostart-enabled"
+    path.write_text(path.read_text().replace(f"{key}=true", f"{key}=false\nX-Mine=1"))
+    autostart.update_command("'/new place/nc-voice'")
+    text = path.read_text()
+    assert 'Exec="/new place/nc-voice" --background' in text and "/old/" not in text
+    assert "X-Mine=1" in text and not autostart.is_enabled()  # still off
+    before = path.stat().st_mtime_ns
+    autostart.update_command("'/new place/nc-voice'")
+    assert path.stat().st_mtime_ns == before

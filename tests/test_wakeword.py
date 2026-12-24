@@ -27,6 +27,7 @@ gi.require_version("Gst", "1.0")
 
 from gi.repository import GLib, Gst  # noqa: E402
 
+from fakes import FakeScheduler  # noqa: E402
 from nc_voice import config, wakeword  # noqa: E402
 from nc_voice.types import ErrorKind, WakeWordStatus as S  # noqa: E402
 from nc_voice.wakeword import (  # noqa: E402
@@ -451,6 +452,69 @@ def test_microphone_error_and_recovery(fake_vosk):
     s.resume()  # the next conversation has ended: try again
     assert s.status is S.LISTENING
     assert wait_until(lambda: s.status is S.ERROR)
+    assert mic(s) is None
+    s.disable()  # else it tries again during a later test
+
+
+@pytest.fixture
+def retry_clock(monkeypatch):
+    clock = FakeScheduler()
+    monkeypatch.setattr(wakeword, "GLibScheduler", lambda: clock, raising=False)
+    return clock
+
+
+BROKEN_MIC = "filesrc location=/nonexistent/x.wav ! wavparse"
+
+
+@pytest.mark.gst
+def test_microphone_is_tried_again_after_an_error(fake_vosk, retry_clock, caplog):
+    """For example a microphone that was unplugged, or a sound server that restarted."""
+    runner = ManualRunner()
+    s, _, _ = service(runner, source=BROKEN_MIC)
+    s.enable()
+    runner.run()
+    assert s.status is S.ERROR
+    tries = [retry_clock.now_ms]
+    real_start = WakeWordListener.start
+
+    def start(self):
+        tries.append(retry_clock.now_ms)
+        real_start(self)
+
+    WakeWordListener.start = start
+    try:
+        retry_clock.advance(140_000)
+    finally:
+        WakeWordListener.start = real_start
+    assert tries == [0, 5_000, 20_000, 80_000, 140_000]
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1  # not one line per try
+
+    s._source_desc = LIVE_SILENCE
+    retry_clock.advance(60_000)
+    assert s.status is S.LISTENING and mic(s) is not None and retry_clock.pending == 0
+
+    # After a while with sound the waits are short again.
+    assert wait_until(lambda: s._listener.got_audio)
+    s._source_desc = BROKEN_MIC
+    s._listener._fail(ErrorKind.MIC_UNAVAILABLE, "unplugged")
+    s._source_desc = LIVE_SILENCE
+    retry_clock.advance(5_000)
+    assert s.status is S.LISTENING
+    s.disable()
+
+
+@pytest.mark.gst
+@pytest.mark.parametrize("stop", ["pause", "disable"])
+def test_no_retry_while_paused_or_off(fake_vosk, retry_clock, stop):
+    runner = ManualRunner()
+    s, _, _ = service(runner, source=BROKEN_MIC)
+    s.enable()
+    runner.run()
+    assert retry_clock.pending == 1
+    s._source_desc = LIVE_SILENCE
+    getattr(s, stop)()
+    assert retry_clock.pending == 0
+    retry_clock.advance(120_000)
     assert mic(s) is None
 
 

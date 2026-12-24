@@ -2,7 +2,7 @@
 """The conversation as a pure state machine: events in, effects out.
 
 No I/O, no clock, no gi. The transition table is docs/architecture.md section 5,
-with final decision F3: an answer without audio plays ATTENTION before listening.
+with final decision F3: an answer that nobody could hear plays ATTENTION before listening.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from .types import (
     PendingAction,
     PlayAnswer,
     PlaybackFinished,
+    PlaybackResult,
     PlayEarcon,
     PrepareConversation,
     PrepareDone,
@@ -126,7 +127,11 @@ class Conversation:
                 self._next_token()
                 return self._fail(event.error)
             case ConvState.SPEAKING, PlaybackFinished():
-                return self._ask_confirmation(self._pending) if self._pending else self._listen()
+                if self._pending:
+                    return self._ask_confirmation(self._pending)
+                if event.result is PlaybackResult.ERROR:  # as F3: nothing was heard
+                    return [PlayEarcon(Earcon.ATTENTION), *self._listen()]
+                return self._listen()
             case ConvState.CONFIRMING, ConfirmChoice():
                 return self._confirm_choice(event.confirm)
             case ConvState.CONFIRMING, TimerFired(kind=TimerKind.CONFIRM_TIMEOUT):
@@ -174,6 +179,9 @@ class Conversation:
             ConvState.SPEAKING: [StopPlayback()],
             ConvState.CONFIRMING: [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()],
         }[self._state]
+        if self._state is ConvState.THINKING and not self._voice_turn:
+            # The server may already have the confirmation, and it cannot be taken back.
+            cancel.append(ShowAssistantText(config.TEXT_CONFIRMED_ACTION))
         self._next_token()
         return [*cancel, *self._end(EndReason.USER_STOP)]
 

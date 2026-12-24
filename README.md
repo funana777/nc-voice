@@ -27,24 +27,36 @@ If a part is missing, NC Voice tells you which one.
 
 Do the steps in order. Copy one command at a time into the Terminal.
 
-**1. Install the system packages.**
+**1. Refresh the list of packages.**
+
+```bash
+sudo apt update
+```
+
+It asks for your Ubuntu password. You see nothing while you type it. That is normal. Press **Enter**.
+
+You should see: your normal prompt again, without a line that starts with `E:`.
+
+**2. Install the system packages.**
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gir1.2-secret-1 python3-requests gnome-keyring git
 ```
 
-You should see: the list of packages, then your normal prompt again, without a line that starts with `E:`.
+If it asks `[Y/n]`, press **Enter**.
 
-**2. Download NC Voice.**
+You should see: your normal prompt again, without `Abort.` or a line that starts with `E:`.
+
+**3. Download NC Voice.**
 
 ```bash
 git clone https://github.com/funana777/nc-voice ~/nc-voice
 ```
 
-You should see: `Cloning into ...`. You now have a folder `nc-voice` in your home folder.
+You should see: your normal prompt again, without a line that starts with `fatal:`. You now have a folder `nc-voice` in your home folder.
 Keep it. The app runs from there.
 
-**3. Install it for your user.**
+**4. Install it for your user.**
 
 ```bash
 ~/nc-voice/scripts/install.sh
@@ -52,15 +64,11 @@ Keep it. The app runs from there.
 
 You should see: `NC Voice is installed.`
 
-**4. Start it.**
-
-```bash
-~/.local/bin/nc-voice
-```
+**5. Start it.** Press the **Super** key (the Windows key), type `NC Voice` and press **Enter**.
 
 You should see: a small window that asks for your server address.
 
-**5. Log in.** Type your server address and click **Log in with browser**.
+**6. Log in.** Type your server address and click **Log in with browser**.
 Then allow the access in your browser.
 
 You should see: the window changes from the login page to the conversation page.
@@ -84,6 +92,8 @@ Closing the window does not quit the app. To quit: top bar icon > **Quit**.
 
 - **Enter** or **Confirm** = do it.
 - **Esc** or **Cancel** = do not do it. This also ends the conversation.
+- Esc *after* Confirm is too late. The action may still be carried out.
+- Is another window in front? Then a notification tells you. Click it.
 - Saying "yes" does not work in this version.
 - No choice for 60 seconds = the conversation ends.
 - After Cancel or a timeout, the open request stays in that chat on your server.
@@ -107,6 +117,7 @@ Tip: switch on **Start at login** in the settings. Then the shortcut works right
 
 It is off by default. When it is on, the **microphone is on all the time**, and the top bar icon shows that.
 The phrase is detected on your computer. Nothing is sent to your server before you say it.
+While your screen is locked, the microphone is off.
 
 **1. Install one more system package.**
 
@@ -114,7 +125,9 @@ The phrase is detected on your computer. Nothing is sent to your server before y
 sudo apt install python3-venv
 ```
 
-You should see: your normal prompt again, without a line that starts with `E:`.
+If it asks `[Y/n]`, press **Enter**.
+
+You should see: your normal prompt again, without `Abort.` or a line that starts with `E:`.
 
 **2. Install the wake-word support.**
 
@@ -150,6 +163,9 @@ Good to know:
 - Recordings are deleted for good, not moved to the trash bin.
   Older servers that do not support this move them to the trash bin.
 - Without the wake word, the microphone is on only while the window says **Listening**.
+- Locking your screen ends the conversation and closes the microphone.
+- The app deletes a recording only if its name still contains the long `nc-voice-...` code.
+  You may move it or add words to the name. If you remove the code, the file stays.
 - Your app password is in the GNOME keyring, never in a plain file.
 
 ## Server with its own (self-signed) certificate
@@ -214,10 +230,15 @@ It lists what it kept, for example your settings and the speech model.
 
 | You see | Do this |
 | --- | --- |
+| `Abort.` or a line with `E:` while installing packages | Check your internet. Close other update windows. Then run `sudo apt update` and the command again. At `[Y/n]`, press **Enter**. |
+| `Username for 'https://github.com':` or `fatal:` while downloading | See [The download asks for a login](#the-download-asks-for-a-login). |
 | `ONE STEP LEFT` after installing | Run the command it shows. |
 | `nc-voice: command not found` | Use `~/.local/bin/nc-voice`, or log out of Ubuntu and in again. |
 | "... is not set up on your server" | Ask your admin to set up that part. |
 | "Cannot reach your Nextcloud server." | Open your server in the browser. Works? Check the address in NC Voice. |
+| "No Nextcloud found at this address." | Open your Nextcloud in the browser and copy the address from there. |
+| "Your keyring is locked." | Open NC Voice again and type your keyring password. It is usually your Ubuntu password. |
+| "The answer could not be delivered." | Your request may have been carried out. Check in Nextcloud before you ask again. |
 | "The certificate of your server is not trusted." | See [Server with its own certificate](#server-with-its-own-self-signed-certificate). |
 | "Your login is no longer valid." | Log in again. |
 | "Microphone not available." | Ubuntu Settings > Sound > Input: choose your microphone. Speak: the bar must move. |
@@ -227,12 +248,42 @@ It lists what it kept, for example your settings and the speech model.
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
 | "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. |
+| The microphone was unplugged | Plug it in again. The wake word comes back by itself within a minute. |
+| You use a screen reader | Use a headset. Otherwise the microphone can record what the screen reader says. |
 
 Still stuck? Quit NC Voice. Then start it like this and read the messages in the Terminal:
 
 ```bash
 ~/.local/bin/nc-voice --debug
 ```
+
+### The download asks for a login
+
+Then you need access to the project on GitHub. Press **Ctrl+C** first.
+
+1. Install the GitHub tool.
+
+   ```bash
+   sudo apt install gh
+   ```
+
+2. Log in. Press **Enter** at every question.
+
+   ```bash
+   gh auth login
+   ```
+
+   You should see: `Logged in as` and your name.
+
+3. Download NC Voice.
+
+   ```bash
+   gh repo clone funana777/nc-voice ~/nc-voice
+   ```
+
+   You should see: your normal prompt again, without a line that starts with `fatal:`.
+
+Then go on with step 4 of [Install](#install).
 
 ## What has been tested
 
@@ -250,7 +301,8 @@ Still stuck? Quit NC Voice. Then start it like this and read the messages in the
 - A real Nextcloud server with real speech, chat and Context Agent
 - Real microphones, speakers and noisy rooms
 - Real voices and accents for "Hey Nextcloud"
-- The shortcut and the top bar icon on a real Ubuntu desktop
+- The shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
+- A real screen reader
 
 So the first real use can show problems that the tests did not.
 

@@ -26,6 +26,7 @@ from ..types import (  # noqa: E402
     StopSource,
     WakeWordStatus,
 )
+from . import a11y  # noqa: E402
 from .login import LoginPage  # noqa: E402
 
 _CSS = """
@@ -56,6 +57,8 @@ _CSS = """
 
 _ACTIVE_STAGES = frozenset(Stage) - {Stage.IDLE, Stage.ERROR}
 _WAITING_STAGES = (Stage.STARTING, Stage.THINKING)
+# The microphone would record a screen reader that says these. A sound does it (Controller).
+_SILENT_STAGES = (Stage.STARTING, Stage.LISTENING)
 _MAX_ARGUMENT_CHARS = 200
 
 
@@ -395,8 +398,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
 
     # ---- ConversationObserver ----------------------------------------------
     def conversation_started(self, source: StartSource) -> None:
-        dialog = self.get_visible_dialog()
-        if dialog is not None:  # it would cover the microphone indicator
+        for dialog in list(self.get_dialogs()):  # they would cover the microphone indicator
             dialog.force_close()
         self._transcript.remove_all()
         self._message_count = 0
@@ -413,7 +415,8 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         if changed:
             # A held or repeated Enter key must not press the button that appears next.
             self.set_focus(None)
-            self._say(config.STAGES[stage].title, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+            if stage not in _SILENT_STAGES:
+                self._say(config.STAGES[stage].title, Gtk.AccessibleAnnouncementPriority.MEDIUM)
 
     def user_text(self, text: str) -> None:
         self._add_message(text, "user")
@@ -452,20 +455,13 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self.confirmation_hidden()
 
     def _say(self, text: str, priority: Gtk.AccessibleAnnouncementPriority) -> None:
-        """Tell a screen reader.
-
-        GTK 4.14 crashes in announce() if the desktop has no accessibility bus: its
-        fallback context does not implement announcements. So only the real one is used.
-        """
-        context = self.get_at_context()
-        if context is not None and context.__gtype__.name == "GtkAtSpiContext":
-            self.announce(text, priority)
+        a11y.announce(self, text, priority)
 
     # ---- keys and closing --------------------------------------------------
     def _escape(self) -> None:
-        """Esc: a dialog closes first; otherwise stop, whatever the app is doing."""
+        """Esc always stops a running conversation. Otherwise a dialog closes first."""
         dialog = self.get_visible_dialog()
-        if dialog is not None:
+        if dialog is not None and self._stage not in _ACTIVE_STAGES:
             dialog.close()
             return
         if self.page == "login":

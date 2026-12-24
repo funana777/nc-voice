@@ -6,8 +6,10 @@ from __future__ import annotations
 import dataclasses
 import logging
 import shutil
+import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fake_server import FakeNextcloud
@@ -20,6 +22,7 @@ from nc_voice.settings import SettingsStore  # noqa: E402
 from nc_voice.types import (  # noqa: E402
     AppError,
     AuthError,
+    Credentials,
     ErrorKind,
     LoginCancelledError,
     LoginExpiredError,
@@ -120,6 +123,35 @@ def test_login_start_on_something_else(nc, status):
     with pytest.raises(ServerError):
         login_start(nc.url)
     assert len(nc.requests) == 1
+
+
+@pytest.mark.parametrize("base_path", ["", "/nextcloud"])
+@pytest.mark.parametrize("page", [
+    "/apps/dashboard/", "/login", "/settings/user/security?x=1", "/apps/files/files/12?dir=/",
+])
+def test_login_start_with_the_address_of_any_page(base_path, page):
+    with FakeNextcloud(base_path=base_path) as nc:
+        assert login_start(nc.url + page).poll_token == nc.poll_token
+
+
+def test_login_start_with_a_page_that_redirects_to_another_page(nc):
+    nc.redirects["/apps/dashboard"] = (302, "/login")
+    assert login_start(nc.url + "/apps/dashboard/").poll_token == nc.poll_token
+
+
+def test_login_start_names_the_address_if_there_is_no_nextcloud(nc):
+    with pytest.raises(ServerError) as error:
+        nc.fail_next["/"] = [404] * 5
+        login_start(nc.url + "/a/b")
+    assert len(nc.requests) == 3  # /a/b, /a and the root
+    assert "check the server address" in config.make_app_error(error.value).message
+
+
+def test_login_start_does_not_search_when_the_server_has_a_problem(nc):
+    nc.fail_next["/"] = [503] * 5
+    with pytest.raises(ServerError) as error:
+        login_start(nc.url + "/nextcloud")
+    assert len(nc.requests) == 1 and error.value.kind is ErrorKind.SERVER
 
 
 @pytest.mark.parametrize(
@@ -287,6 +319,64 @@ def test_logout_works_with_server_and_keyring_down():
     env.keyring.error = KEYRING_ERROR
     env.manager.logout(creds, lambda: env.done.append("out"))
     assert env.done == ["out", "out"] and not env.settings.load().has_account
+
+
+def test_logout_forgets_this_computer_first(nc):
+    """The app may quit right after the click, and the server may be slow."""
+    creds, env = nc.credentials(), Env(DeferredRunner())
+    env.settings.update(server=creds.server, login_name=creds.login_name, user_id=creds.user_id)
+    env.keyring.entries[(creds.server, creds.login_name)] = creds.app_password
+    env.manager.logout(creds, lambda: env.done.append("out"))
+    assert not env.settings.load().has_account and env.keyring.entries == {} and env.done == ["out"]
+    assert not nc.revoked
+    env.runner.run_all()
+    assert nc.revoked
+
+
+def test_when_idle_waits_until_the_password_has_left_the_keyring(nc, monkeypatch):
+    env, waiting, order = Env(), [], []
+    env.manager.when_idle(lambda: order.append("nothing to wait for"))
+    monkeypatch.setattr(env.keyring, "clear", lambda _server, _name, on_done: waiting.append(on_done))
+    env.manager.logout(nc.credentials(), lambda: order.append("out"))
+    env.manager.when_idle(lambda: order.append("idle"))
+    assert order == ["nothing to wait for"]
+    waiting.pop()(None)
+    assert order == ["nothing to wait for", "out", "idle"]
+
+
+def test_revoke_is_tried_once_and_does_not_wait_long(monkeypatch):
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, but never answers
+    monkeypatch.setattr(config, "NETWORK", dataclasses.replace(config.NETWORK, revoke_timeout_s=0.3))
+    creds = Credentials(f"http://127.0.0.1:{silent.getsockname()[1]}", "a", "pw", "a")
+    began = time.monotonic()
+    with silent:
+        assert revoke_app_password(creds) is False
+    assert time.monotonic() - began < 1.0
+
+
+class LockedItem:
+    def __init__(self, locked):
+        self.get_locked = lambda: locked
+
+
+@pytest.mark.parametrize("items, kind", [([], None), ([LockedItem(False)], None),
+                                         ([LockedItem(True)], ErrorKind.KEYRING)])
+def test_a_dismissed_unlock_prompt_is_not_a_logout(monkeypatch, items, kind):
+    """libsecret reports "no password" when the user closes the prompt."""
+    secret, done = account.Secret, []
+    monkeypatch.setattr(account, "Secret", SimpleNamespace(
+        password_lookup=lambda _schema, _attributes, _cancel, callback: callback(None, None),
+        password_lookup_finish=lambda _result: None,
+        password_search=lambda _schema, _attributes, flags, _cancel, callback: callback(None, flags),
+        password_search_finish=lambda flags: items if not flags & secret.SearchFlags.UNLOCK else pytest.fail("asks"),
+        SearchFlags=secret.SearchFlags, Schema=secret.Schema, SchemaFlags=secret.SchemaFlags,
+        SchemaAttributeType=secret.SchemaAttributeType,
+    ))
+    account.Keyring().lookup("https://h", "alice", lambda *result: done.append(result))
+    (password, error), = done
+    assert password is None and (error.kind if error else None) is kind
+    if error:
+        assert error.message == "Your keyring is locked. Unlock it to use NC Voice."
 
 
 def test_login_with_another_account_forgets_the_old_password(nc, fast):

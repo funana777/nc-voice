@@ -20,10 +20,11 @@ gi.require_version("Secret", "1")
 from gi.repository import GLib, Secret  # noqa: E402
 
 from . import config  # noqa: E402
-from .api import json_object, make_http_session, normalise_server, ocs_object, request  # noqa: E402
+from .api import json_object, make_http_session, normalise_server, ocs_object, plain_http_session, request  # noqa: E402
 from .settings import SettingsStore  # noqa: E402
 from .types import (  # noqa: E402
     AppError,
+    AuthError,
     CancelToken,
     Credentials,
     ErrorKind,
@@ -37,11 +38,13 @@ from .types import (  # noqa: E402
     ProtocolError,
     ServerError,
     TaskRunner,
+    WrongAddressError,
 )
 
 log = logging.getLogger(__name__)
 
 _MAX_LOGIN_REDIRECTS = 3
+_LOGIN_PATH = "/index.php/login/v2"
 
 
 def _text(obj: Any, key: str) -> str:
@@ -74,9 +77,27 @@ def _check_url(url: str, *, https_needed: bool, what: str) -> str:
 def login_start(server: str, *, verify: bool | str = True) -> LoginStart:
     """Start Login Flow v2 (anonymous).
 
-    Follows redirects by hand, for example from http to https. That is safe here,
+    People copy the address of any page, for example ``https://cloud/apps/dashboard/``.
+    So if there is no Nextcloud at the address, its parent folders are tried up to the
+    root. WrongAddressError if none of them is one."""
+    base = normalise_server(server)
+    first_error: WrongAddressError | None = None
+    while True:
+        try:
+            return _login_start_at(base, verify)
+        except WrongAddressError as exc:
+            log.info("%s", exc.detail)
+            first_error = first_error or exc
+        parts = urlsplit(base)
+        if not parts.path:
+            raise first_error
+        base = parts._replace(path=parts.path.rpartition("/")[0]).geturl()
+
+
+def _login_start_at(base: str, verify: bool | str) -> LoginStart:
+    """Follows redirects by hand, for example from http to https. That is safe here,
     because this request carries no secret; it never goes from https to http."""
-    url = f"{normalise_server(server)}/index.php/login/v2"
+    url = base + _LOGIN_PATH
     with make_http_session() as session:
         for _ in range(_MAX_LOGIN_REDIRECTS + 1):
             location: list[str] = []
@@ -88,19 +109,27 @@ def login_start(server: str, *, verify: bool | str = True) -> LoginStart:
             try:
                 response = request(session, "POST", url, verify=verify, hooks={"response": remember})
                 break
+            except AuthError:  # another page, which needs a login
+                raise WrongAddressError("login: HTTP 401, no Nextcloud here", status=401) from None
             except ServerError:
                 if not location:
                     raise
             url = _check_url(
                 urljoin(url, location[0]), https_needed=url.startswith("https:"), what="the redirect"
             )
+            if not urlsplit(url).path.rstrip("/").endswith("/login/v2"):
+                # Not the same service at another place, but for example the login page.
+                raise WrongAddressError("login: redirected to another page")
         else:
             raise ServerError("login: too many redirects")
+    if 400 <= response.status_code < 429:
+        raise WrongAddressError(f"login: HTTP {response.status_code}, no Nextcloud here", status=response.status_code)
     if response.status_code != 200:
-        raise ServerError(
-            f"login: HTTP {response.status_code}, probably not a Nextcloud server", status=response.status_code
-        )
-    body = json_object(response)
+        raise ServerError(f"login: HTTP {response.status_code}", status=response.status_code)
+    try:
+        body = json_object(response)
+    except ProtocolError:
+        raise WrongAddressError("login: the answer is not JSON, no Nextcloud here", status=200) from None
     secure = url.startswith("https:")
     return LoginStart(
         login_url=_check_url(_text(body, "login"), https_needed=secure, what="the login page"),
@@ -162,12 +191,16 @@ def fetch_user_id(server: str, login_name: str, app_password: str, *, verify: bo
 
 
 def revoke_app_password(creds: Credentials, *, verify: bool | str = True) -> bool:
-    """Delete our app password on the server. True if the server did it. Never raises."""
+    """Delete our app password on the server. True if the server did it. Never raises.
+
+    Tried once and with a short timeout, so that quitting the app right after a logout
+    does not have to wait long."""
+    limit = config.NETWORK.revoke_timeout_s
     try:
-        with make_http_session() as session:
+        with plain_http_session() as session:
             response = request(
                 session, "DELETE", f"{creds.server}/ocs/v2.php/core/apppassword", verify=verify,
-                auth=(creds.login_name, creds.app_password),
+                auth=(creds.login_name, creds.app_password), timeout=(limit, limit),
             )
     except NCError as exc:
         log.warning("could not revoke the app password: %s", exc.detail)
@@ -227,17 +260,34 @@ class Keyring:
     def lookup(
         self, server: str, login_name: str, on_done: Callable[[str | None, AppError | None], None]
     ) -> None:
-        """Read the password; ``(None, None)`` if there is no entry."""
+        """Read the password; ``(None, None)`` if there is no entry.
 
-        def finished(_source: Any, result: Any) -> None:
-            password, error = None, None
+        libsecret also answers "no password" when the user closes the unlock prompt. That
+        is reported as an error, because the account still exists."""
+        attributes = self._attributes(server, login_name)
+
+        def looked_up(_source: Any, result: Any) -> None:
             try:
                 password = Secret.password_lookup_finish(result)
             except GLib.Error as exc:
-                error = _keyring_error(f"lookup: {exc.message}")
-            on_done(password, error)
+                on_done(None, _keyring_error(f"lookup: {exc.message}"))
+                return
+            if password is not None:
+                on_done(password, None)
+                return
+            # Without the UNLOCK flag this never asks the user anything.
+            Secret.password_search(self._schema, attributes, Secret.SearchFlags.ALL, None, searched)
 
-        Secret.password_lookup(self._schema, self._attributes(server, login_name), None, finished)
+        def searched(_source: Any, result: Any) -> None:
+            error = None
+            try:
+                if any(item.get_locked() for item in Secret.password_search_finish(result)):
+                    error = AppError(ErrorKind.KEYRING, config.TEXT_KEYRING_LOCKED, "lookup: the entry is locked")
+            except GLib.Error as exc:
+                error = _keyring_error(f"search: {exc.message}")
+            on_done(None, error)
+
+        Secret.password_lookup(self._schema, attributes, None, looked_up)
 
     def clear(self, server: str, login_name: str, on_done: Callable[[AppError | None], None]) -> None:
         """Remove the password. No entry is not an error."""
@@ -286,6 +336,15 @@ class AccountManager:
         self._settings = settings
         self._keyring = keyring
         self._runner = runner
+        self._clearing = 0  # passwords that are being removed from the keyring
+        self._idle_callbacks: list[Callable[[], None]] = []
+
+    def when_idle(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` once no password is being removed from the keyring: now, or later."""
+        if self._clearing:
+            self._idle_callbacks.append(fn)
+        else:
+            fn()
 
     def verify(self) -> bool | str:
         """The ``verify`` value for requests: the user's CA file, or True."""
@@ -387,23 +446,28 @@ class AccountManager:
         def cleared(error: AppError | None) -> None:
             if error is not None:
                 log.warning("keyring: %s", error.detail)
+            self._clearing -= 1
             then()
+            if not self._clearing:
+                callbacks, self._idle_callbacks = self._idle_callbacks, []
+                for callback in callbacks:
+                    callback()
 
+        self._clearing += 1
         self._keyring.clear(server, login_name, cleared)
 
     def logout(self, creds: Credentials, on_done: Callable[[], None]) -> None:
-        """Revoke the app password (best effort) and forget the account. Always ends
-        logged out, also when the server cannot be reached."""
+        """Forget the account and revoke the app password (best effort).
+
+        This computer comes first and does not wait for the server, so that the user is
+        logged out even if the app quits at once. ``on_done`` follows when the password
+        has left the keyring."""
         verify = self.verify()
-
-        def forget(_result: object) -> None:
-            self._forget(creds.server, creds.login_name, forgotten)
-
-        def forgotten() -> None:
-            try:
-                self._settings.clear_account()
-            except OSError as exc:
-                log.warning("could not update the settings: %s", type(exc).__name__)
-            on_done()
-
-        self._runner.submit(lambda: revoke_app_password(creds, verify=verify), forget, forget)
+        try:
+            self._settings.clear_account()
+        except OSError as exc:
+            log.warning("could not update the settings: %s", type(exc).__name__)
+        self._runner.submit(
+            lambda: revoke_app_password(creds, verify=verify), lambda _ok: None, lambda _exc: None
+        )
+        self._forget(creds.server, creds.login_name, on_done)

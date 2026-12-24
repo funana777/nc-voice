@@ -359,11 +359,16 @@ class FakeFileStore:
             self.hooks[file_path]()
         if file_path in self.path_errors:
             raise self.path_errors[file_path]
-        return DeleteOutcome.DELETED if self.files.pop(file_path, None) else DeleteOutcome.GONE
+        deleted = self.files.pop(file_path, None) or self.dirs.pop(file_path, None)
+        return DeleteOutcome.DELETED if deleted else DeleteOutcome.GONE
 
-    def find_node_path(self, file_id: int) -> str | None:
+    def find_node(self, file_id: int) -> RemoteFile | None:
         self._call("find", file_id)
-        return next((path for path, (fid, _) in self.files.items() if fid == file_id), None)
+        for source, is_dir in ((self.files, False), (self.dirs, True)):
+            for path, (fid, mtime) in source.items():
+                if fid == file_id:
+                    return RemoteFile(fid, path, mtime, is_dir)
+        return None
 
     def assistant_folder_path(self) -> str:
         self._call("assistant_folder_path")

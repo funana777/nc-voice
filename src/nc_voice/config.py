@@ -100,6 +100,7 @@ EARCONS = EarconDesign(
         Earcon.GOT_IT: EarconSpec(((660.0, 90), (880.0, 130))),  # rising
         Earcon.GOODBYE: EarconSpec(((880.0, 110), (660.0, 110), (494.0, 220))),  # falling
         Earcon.ATTENTION: EarconSpec(((880.0, 120), (0.0, 70), (880.0, 120))),  # two equal beeps
+        Earcon.LISTENING: EarconSpec(((988.0, 80),)),  # one short high beep
         Earcon.ERROR: EarconSpec(((440.0, 160), (330.0, 260))),  # low falling
     },
 )
@@ -137,12 +138,16 @@ NETWORK = NetworkDesign(
     # Nextcloud sends "Retry-After: 120" in maintenance mode.
     retry_after_max_s=5.0,
     server_check_max_age_s=600.0,
+    # Also the normal state while the server turns the answer into speech.
+    undelivered_answer_wait_s=120.0,
+    revoke_timeout_s=5.0,
 )
 
 RETENTION = RetentionDesign(
     retention_s=48 * 3600,
     cleanup_interval_s=30 * 60,
     upload_name_prefix="nc-voice-",
+    auth_retry_s=4 * 3600,
 )
 
 # ---------------------------------------------------------------------------
@@ -169,6 +174,7 @@ WAKE_WORD = WakeWordDesign(
     sample_rate=16_000,
     chunk_ms=100,
     cooldown_ms=1500,
+    mic_retry_s=(5, 15, 60),
 )
 
 HOTKEY_DEFAULT = "<Super><Alt>space"
@@ -242,6 +248,11 @@ ERROR_MESSAGES = {
     ErrorKind.TLS: "The certificate of your server is not trusted.",
     ErrorKind.NETWORK: "Cannot reach your Nextcloud server.",
     ErrorKind.TIMEOUT: "The Assistant did not answer.",
+    ErrorKind.ANSWER_LOST: (
+        "The answer could not be delivered. The Assistant may already have done what you asked. "
+        "Check in Nextcloud before you ask again."
+    ),
+    ErrorKind.WRONG_ADDRESS: "No Nextcloud found at this address. Please check the server address.",
     ErrorKind.SERVER: "Your Nextcloud server reported an error.",
     ErrorKind.SERVER_BUSY: "The Assistant is still busy with an earlier request.",
     ErrorKind.TASK_FAILED: "The Assistant could not answer.",
@@ -257,6 +268,8 @@ ERROR_MESSAGES = {
 
 TEXT_EMPTY_ANSWER = "The Assistant gave no answer."
 TEXT_VOICE_MESSAGE = "(voice message)"  # shown when the transcript is unavailable
+TEXT_CONFIRMED_ACTION = "You already confirmed the action. It may still be carried out."
+TEXT_KEYRING_LOCKED = "Your keyring is locked. Unlock it to use NC Voice."
 CONFIRM_PROMPT = "The Assistant wants to: {actions}. Confirm?"  # actions joined with "; "
 CONFIRM_ACTION_FALLBACK = "do an action"  # if an action has an empty name
 
@@ -310,14 +323,20 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def ensure_private_dirs(path: Path) -> Path:
+    """Like ``ensure_private_dir``, but a missing parent is private too."""
+    ensure_private_dir(path.parent)
+    return ensure_private_dir(path)
+
+
 def recordings_dir() -> Path:
     """Local recordings that wait for their upload (created 0700)."""
-    return ensure_private_dir(ensure_private_dir(user_cache_dir()) / "recordings")
+    return ensure_private_dirs(user_cache_dir() / "recordings")
 
 
 def answers_dir() -> Path:
     """Downloaded spoken answers, deleted after playback (created 0700)."""
-    return ensure_private_dir(ensure_private_dir(user_cache_dir()) / "answers")
+    return ensure_private_dirs(user_cache_dir() / "answers")
 
 
 def models_dir() -> Path:

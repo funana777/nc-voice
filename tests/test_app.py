@@ -52,6 +52,9 @@ def iterate(condition=lambda: False, timeout: float = 3.0) -> bool:
 
 
 class Runner(ImmediateRunner):
+    def __init__(self, max_workers: int = 4) -> None:
+        super().__init__()
+
     def shutdown(self) -> None:
         pass
 
@@ -72,6 +75,7 @@ class FakeKeyring:
         self.error: AppError | None = None
         self.hold = False  # keep lookups waiting, like an unlock prompt
         self.waiting: list = []
+        self.clearing: list | None = None  # a list: keep removals waiting
 
     def lookup(self, server, login_name, on_done):
         def answer():
@@ -84,8 +88,11 @@ class FakeKeyring:
         on_done(None)
 
     def clear(self, server, login_name, on_done):
-        self.passwords.pop((server, login_name), None)
-        on_done(None)
+        def finish():
+            self.passwords.pop((server, login_name), None)
+            on_done(None)
+
+        finish() if self.clearing is None else self.clearing.append(finish)
 
 
 class FakeWakeWord:
@@ -143,7 +150,8 @@ def make_app(monkeypatch):
 
     started = []
 
-    def make(*, account: bool = True, wake_word: bool = False, keyring: FakeKeyring | None = None):
+    def make(*, account: bool = True, wake_word: bool = False, keyring: FakeKeyring | None = None,
+             worker=Runner):
         parts = SimpleNamespace(
             audio=FakeAudioBackend(), client=Client(), scheduler=FakeScheduler(),
             keyring=keyring or FakeKeyring(), store=SettingsStore(), revoked=[], notifications={},
@@ -155,7 +163,7 @@ def make_app(monkeypatch):
         ))
         monkeypatch.setattr(app_module, "Keyring", lambda: parts.keyring)
         monkeypatch.setattr(app_module, "GstAudioBackend", lambda: parts.audio)
-        monkeypatch.setattr(app_module, "Worker", Runner)
+        monkeypatch.setattr(app_module, "Worker", worker)
         monkeypatch.setattr(app_module, "GLibScheduler", lambda: parts.scheduler)
         monkeypatch.setattr(app_module, "WakeWordService", FakeWakeWord)
         monkeypatch.setattr(app_module, "NCClient", lambda creds, ca_file=None: parts.client)
@@ -184,6 +192,7 @@ def make_app(monkeypatch):
 
     yield make
     for app in started:
+        app._account.when_idle = lambda fn: fn()
         app._quit()
         app._window.destroy()
     iterate(timeout=0.05)
@@ -229,6 +238,34 @@ def test_confirm_and_escape_reach_the_conversation(make_app):
     parts.escape()
     assert not parts.app._controller.active
     assert parts.client.count("run_confirmation_turn") == 1  # Esc never confirms
+
+
+def test_stopped_conversations_do_not_block_the_next_one(make_app, monkeypatch):
+    """A stopped job waits for the server, for a slow upload up to two minutes."""
+    import threading
+
+    from nc_voice.worker import Worker
+
+    parts = make_app(worker=Worker)
+    release, check, calls = threading.Event(), parts.client.check_server, []
+
+    def slow_check():
+        calls.append(1)
+        if len(calls) <= 5:
+            release.wait(10)
+        return check()
+
+    monkeypatch.setattr(parts.client, "check_server", slow_check)
+    try:
+        for number in range(5):
+            parts.app._toggle(StartSource.HOTKEY)
+            iterate(lambda: len(calls) > number, 0.3)
+            parts.app._toggle(StartSource.HOTKEY)
+        finish_sounds(parts)
+        parts.app._toggle(StartSource.HOTKEY)
+        assert iterate(lambda: parts.audio.mic_open)
+    finally:
+        release.set()
 
 
 def test_closing_the_window_closes_the_microphone(make_app):
@@ -319,6 +356,45 @@ def test_expired_login_found_by_the_cleanup_shows_a_banner(make_app):
     assert parts.store.load().has_account
 
 
+def test_login_page_after_a_refused_login_keeps_the_wake_word_paused(make_app):
+    """That page has no microphone indicator."""
+    from nc_voice.types import Credentials
+
+    parts = make_app(wake_word=True)
+    parts.client.server_check = AuthError("401", status=401)
+    parts.app._toggle(StartSource.HOTKEY)
+    finish_sounds(parts)
+    assert parts.window.page == "login" and parts.wake_word.status is WakeWordStatus.PAUSED
+    parts.client.server_check = make_server_check()
+    parts.app._logged_in(Credentials(SERVER, "alice@example.com", "new", "alice"))
+    assert parts.wake_word.status is WakeWordStatus.LISTENING
+
+
+def test_quitting_right_after_logout_forgets_the_account(make_app):
+    parts = make_app()
+    parts.keyring.clearing = []
+    quits = []
+    parts.app.quit = lambda: quits.append(True)
+    parts.app._logout()
+    parts.app._quit()
+    assert not parts.store.load().has_account
+    assert quits == []  # first the password must leave the keyring
+    parts.keyring.clearing.pop()()
+    assert quits == [True] and parts.keyring.passwords == {}
+    iterate(timeout=0.05)
+    assert quits == [True]
+
+
+def test_quitting_does_not_wait_for_a_keyring_that_hangs(make_app):
+    parts = make_app()
+    parts.keyring.clearing = []
+    quits = []
+    parts.app.quit = lambda: quits.append(True)
+    parts.app._logout()
+    parts.app._quit()
+    assert iterate(lambda: quits, 4) and quits == [True]
+
+
 def test_logout_during_a_conversation(make_app):
     parts = make_app(wake_word=True)
     parts.app._toggle(StartSource.HOTKEY)
@@ -391,6 +467,95 @@ def test_no_notification_when_the_microphone_is_off(make_app):
     parts.app.activate()
     parts.window.close()
     assert parts.notifications == {}
+
+
+# ---- lock screen -------------------------------------------------------------
+def lock_screen(parts, locked: bool) -> None:
+    """The signal of GNOME Shell on the session bus."""
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.emit_signal(None, "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged",
+                    GLib.Variant("(b)", (locked,)))
+    bus.flush_sync(None)
+    iterate(timeout=0.2)
+
+
+@pytest.mark.dbus
+def test_locked_screen_closes_the_microphone(make_app):
+    parts = make_app(wake_word=True)
+    parts.wake_word.on_detected()
+    assert parts.audio.mic_open
+    lock_screen(parts, True)
+    finish_sounds(parts)
+    assert not parts.audio.mic_open and parts.wake_word.status is WakeWordStatus.PAUSED
+
+    # Nothing opens it again while the screen is locked.
+    parts.wake_word.on_detected()
+    parts.app._toggle(StartSource.COMMAND_LINE)
+    parts.app._use_account(parts.app._credentials)
+    finish_sounds(parts)
+    assert not parts.audio.mic_open and parts.wake_word.status is WakeWordStatus.PAUSED
+
+    lock_screen(parts, False)
+    assert parts.wake_word.status is WakeWordStatus.LISTENING
+
+
+@pytest.mark.dbus
+def test_unlocking_does_not_switch_the_wake_word_on(make_app):
+    parts = make_app()
+    lock_screen(parts, True)
+    lock_screen(parts, False)
+    assert parts.wake_word.opened == 0
+
+
+@pytest.mark.dbus
+def test_app_started_behind_the_lock_screen(make_app):
+    """GetActive tells the state at start."""
+    from gi.repository import Gio, GLib
+
+    interface = Gio.DBusNodeInfo.new_for_xml(
+        "<node><interface name='org.gnome.ScreenSaver'><method name='GetActive'>"
+        "<arg type='b' direction='out'/></method></interface></node>"
+    ).interfaces[0]
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    exported = bus.register_object(
+        "/org/gnome/ScreenSaver", interface,
+        lambda *args: args[-1].return_value(GLib.Variant("(b)", (True,))), None, None,
+    )
+    ready = []
+    name = Gio.bus_own_name_on_connection(
+        bus, "org.gnome.ScreenSaver", Gio.BusNameOwnerFlags.NONE, lambda *_args: ready.append(True), None
+    )
+    try:
+        assert iterate(lambda: ready)
+        parts = make_app(wake_word=True)
+        assert iterate(lambda: parts.wake_word.status is WakeWordStatus.PAUSED)
+        parts.app._toggle(StartSource.COMMAND_LINE)
+        assert not parts.audio.mic_open
+    finally:
+        Gio.bus_unown_name(name)
+        bus.unregister_object(exported)
+
+
+# ---- confirmation behind another window ----------------------------------------
+def test_confirmation_is_announced_when_the_window_is_not_in_front(make_app, monkeypatch):
+    action = PendingAction("Send Talk message", None, {"message": "secret"}, {})
+    parts = make_app()
+    parts.client.voice_turns.extend([make_turn_result(pending_actions=(action,))] * 2)
+    active = [False]
+    monkeypatch.setattr(parts.window, "is_active", lambda: active[0])
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.audio.finish_recording()
+    assert list(parts.notifications) == ["confirm"]
+    parts.escape()
+    assert parts.notifications == {}
+
+    active[0] = True
+    finish_sounds(parts)
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.audio.finish_recording()
+    assert "Confirm" in parts.window.get_title() and parts.notifications == {}
 
 
 # ---- settings dialog -------------------------------------------------------
@@ -554,6 +719,21 @@ def test_autostart_switch(make_app):
     assert not autostart.is_enabled()
 
 
+def test_unexpected_shortcut_error_is_shown(make_app, monkeypatch):
+    from nc_voice import hotkey
+
+    dialog = open_settings(make_app())
+    toasts = []
+    monkeypatch.setattr(dialog, "_toast", toasts.append)
+
+    def broken(*_args):
+        raise RuntimeError("dconf")
+
+    monkeypatch.setattr(hotkey, "install", broken)
+    dialog._install_shortcut(config.HOTKEY_DEFAULT)
+    assert toasts == ["Could not set up the shortcut."]
+
+
 # ---- small pure parts ------------------------------------------------------
 def test_tray_state_shows_the_microphone_first():
     from nc_voice.app import tray_state
@@ -574,3 +754,38 @@ def test_launcher_command_is_quoted_for_the_shell(monkeypatch):
     monkeypatch.delenv("NC_VOICE_LAUNCHER")
     monkeypatch.setenv("PATH", "")
     assert launcher_command().endswith(" -m nc_voice")
+
+
+def test_installed_link_is_used_as_the_command(monkeypatch, tmp_path):
+    """The link stays valid when the folder of the app moves; the script's path does not."""
+    from nc_voice import app as app_module
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    script, link = tmp_path / "nc-voice", tmp_path / ".local/bin/nc-voice"
+    script.write_text("")
+    link.parent.mkdir(parents=True)
+    monkeypatch.setenv("NC_VOICE_LAUNCHER", str(script))
+    link.symlink_to("/somewhere/else")
+    assert app_module.launcher_command() == str(script)
+    link.unlink()
+    link.symlink_to(script)
+    assert app_module.launcher_command() == str(link)
+
+
+def test_start_repairs_the_commands_of_an_old_place(monkeypatch, tmp_path, make_app):
+    from nc_voice import autostart, hotkey
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    script, link = tmp_path / "nc-voice", tmp_path / ".local/bin/nc-voice"
+    script.write_text("")
+    link.parent.mkdir(parents=True)
+    monkeypatch.setenv("NC_VOICE_LAUNCHER", str(script))
+    commands = []
+    monkeypatch.setattr(hotkey, "update_command", commands.append)
+    autostart.set_enabled(True, "/old/place/nc-voice")
+    make_app().app._quit()  # not installed: a test copy must not take over
+    assert commands == [] and "/old/place/" in autostart._path().read_text()
+    link.symlink_to(script)
+    make_app()
+    assert commands == [f"{link} --toggle"]
+    assert f"Exec={link} --background" in autostart._path().read_text()

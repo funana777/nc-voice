@@ -9,7 +9,9 @@ import json
 import logging
 import re
 import shutil
+import socket
 import stat
+import struct
 import threading
 import time
 from email import message_from_bytes
@@ -23,6 +25,7 @@ from fake_server import API, CHAT, MP3, FakeNextcloud
 from nc_voice import api, config
 from nc_voice.api import NCClient, make_http_session, normalise_server, request
 from nc_voice.types import (
+    AnswerLostError,
     AssistantNotInstalledError,
     AuthError,
     Credentials,
@@ -118,7 +121,7 @@ def test_headers_on_every_request(nc, client, voice_turn):
     client.check_server()
     result = voice_turn()
     client.list_folder(client.assistant_folder_path())
-    client.find_node_path(1)
+    client.find_node(1)
     client.delete_node_path("/alice/files/none")
     assert result.answer_text
     assert len(nc.requests) > 12
@@ -163,7 +166,7 @@ def test_401_is_an_auth_error_everywhere(nc, client, recording, tmp_path):
         lambda: client.check_generation(1, 2), lambda: client.get_message(1, 2),
         lambda: client.get_pending_actions(1), lambda: client.upload_input_file(b"x", "x.wav", "audio/wav"),
         lambda: client.download_output_file(1, 2), lambda: client.delete_node_path("/alice/files/x"),
-        lambda: client.find_node_path(1), lambda: client.list_folder("/alice/files/Assistant"),
+        lambda: client.find_node(1), lambda: client.list_folder("/alice/files/Assistant"),
         lambda: client.run_voice_turn(1, recording, tmp_path, threading.Event(), lambda _f: None),
         lambda: client.run_confirmation_turn(1, True, tmp_path, threading.Event()),
     ]
@@ -243,6 +246,48 @@ def test_tls(monkeypatch, tmp_path):
         assert "assistant" in trusting.get_capabilities()
         with pytest.raises(TLSError):
             NCClient(nc.credentials(), ca_file=str(tmp_path / "missing.pem"), design=FAST).get_capabilities()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_damaged_certificate_file_is_a_tls_error(tmp_path):
+    damaged = tmp_path / "ca.pem"
+    damaged.write_text("-----BEGIN CERTIFICATE-----\ngarbage\n-----END CERTIFICATE-----\n")
+    with FakeNextcloud(tls=True) as nc, pytest.raises(TLSError):
+        NCClient(nc.credentials(), ca_file=str(damaged), design=FAST).get_capabilities()
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_connection_lost_in_the_tls_handshake_is_a_network_error(reset):
+    """For example a restarting web server. While polling, this must not end the turn."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def hang_up():
+            while True:
+                try:
+                    connection, _ = server.accept()
+                except OSError:
+                    return
+                if reset:  # close with RST
+                    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                else:
+                    connection.recv(4096)
+                connection.close()
+
+        threading.Thread(target=hang_up, daemon=True).start()
+        client = NCClient(Credentials(f"https://127.0.0.1:{server.getsockname()[1]}", "a", "b", "a"), design=FAST)
+        with pytest.raises(NetworkError):
+            client.check_generation(1, 1)
+        server.shutdown(socket.SHUT_RDWR)
+
+
+def test_writes_do_not_use_a_kept_connection(tmp_path, recording):
+    """It may have died unnoticed, and a write cannot be repeated safely."""
+    with FakeNextcloud(drop_writes_on_used_connections=True) as nc:
+        client = make_client(nc)
+        client.check_server()
+        result = client.run_voice_turn(client.create_session(None), recording, tmp_path, threading.Event(),
+                                       lambda _file: None)
+        assert result.answer_text
+        assert len(nc.files) == 1
 
 
 def test_repr_and_logs_have_no_secrets(nc, client, voice_turn, caplog):
@@ -467,6 +512,34 @@ def test_generation_timeout(nc):
         client.wait_for_generation(task, session, threading.Event())
 
 
+def test_finished_task_without_an_answer_does_not_wait_ten_minutes(nc):
+    """The server never stores the answer if its text to speech fails (after Confirm)."""
+    nc.turn_script = [{"undelivered": True}]
+    client = make_client(nc, undelivered_answer_wait_s=0.2, generation_timeout_s=3.0)
+    task, session = start_task(nc, client)
+    started = time.monotonic()
+    with pytest.raises(AnswerLostError) as error:
+        client.wait_for_generation(task, session, threading.Event())
+    assert 0.2 <= time.monotonic() - started < 2
+    assert "may already have done" in config.make_app_error(error.value).message
+
+
+def test_slow_text_to_speech_is_waited_for(nc):
+    nc.polls_before_done = 15  # status 3 from the third poll on, for about 0.25 s
+    client = make_client(nc, undelivered_answer_wait_s=2.0, poll_interval_s=0.02)
+    task, session = start_task(nc, client)
+    assert client.wait_for_generation(task, session, threading.Event()).content
+
+
+def test_slow_task_does_not_count_as_undelivered(nc, monkeypatch):
+    client = make_client(nc, undelivered_answer_wait_s=0.05)
+    task, session = start_task(nc, client)
+    real, waiting = client.check_generation, [2] * 20
+    monkeypatch.setattr(client, "check_generation", lambda *args: waiting.pop() if waiting else real(*args))
+    nc.polls_before_done = 0
+    assert client.wait_for_generation(task, session, threading.Event()).content
+
+
 def test_cancel_interrupts_the_wait_between_polls(nc):
     nc.polls_before_done = 10_000
     client = make_client(nc, poll_interval_s=30.0, generation_timeout_s=60.0)
@@ -614,6 +687,35 @@ def test_cancel_before_and_after_the_upload(nc, voice_turn):
     assert len(uploads) == 1
 
 
+def test_answer_folder_may_have_been_removed(nc, voice_turn):
+    shutil.rmtree(voice_turn.answers)
+    result = voice_turn()
+    assert result.answer_audio_path.read_bytes() == MP3
+    assert stat.S_IMODE(voice_turn.answers.stat().st_mode) == 0o700
+
+
+def test_answer_that_cannot_be_saved_is_still_shown(nc, voice_turn):
+    voice_turn.answers.rmdir()
+    voice_turn.answers.write_text("not a folder")
+    result = voice_turn()
+    assert result.answer_text == "You have two meetings." and result.answer_audio_path is None
+
+
+def test_answer_file_is_removed_when_the_turn_was_stopped_meanwhile(nc, client, voice_turn, monkeypatch):
+    """Nobody takes the result any more, for example because the app quits."""
+    cancel = threading.Event()
+    real = client.get_pending_actions
+
+    def stop_now(session_id):
+        cancel.set()
+        return real(session_id)
+
+    monkeypatch.setattr(client, "get_pending_actions", stop_now)
+    with pytest.raises(OperationCancelled):
+        voice_turn(cancel=cancel)
+    assert list(voice_turn.answers.iterdir()) == []
+
+
 def test_answer_file_is_removed_when_the_turn_ends_early(nc, client, voice_turn, monkeypatch):
     cancel = threading.Event()
     download = client.download_output_file
@@ -675,8 +777,8 @@ def test_webdav_round_trip(name, base_path):
         old = time.time() - 72 * 3600
         file_id = nc.add_file(path, mtime=old)
         nc.add_file("/alice@home/files/Assistant/sub/deep.wav")
-        assert client.find_node_path(file_id) == path
-        assert client.find_node_path(9999) is None
+        assert client.find_node(file_id).file_path == path
+        assert client.find_node(9999) is None
         entries = {e.file_path: e for e in client.list_folder(client.assistant_folder_path())}
         assert set(entries) == {path, "/alice@home/files/Assistant/sub"}
         assert entries[path].file_id == file_id and not entries[path].is_dir

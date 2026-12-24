@@ -207,7 +207,12 @@ class PreferencesDialog(Adw.PreferencesDialog):
             button.set_label("Use This" if current else "Set Up")
 
     def _install_shortcut(self, binding: str) -> None:
-        conflicts = hotkey.install(f"{self._deps.launcher_command} --toggle", binding)
+        try:
+            conflicts = hotkey.install(f"{self._deps.launcher_command} --toggle", binding)
+        except Exception:
+            log.exception("Could not set up the shortcut")
+            self._toast("Could not set up the shortcut.")
+            return
         self._refresh_shortcut()
         if conflicts:
             # "schema key 'value'": the schema id means nothing to most people.

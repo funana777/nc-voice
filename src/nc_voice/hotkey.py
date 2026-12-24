@@ -5,7 +5,8 @@ gnome-shell grabs the key and gnome-settings-daemon runs our command. The entry
 lives under its own path (``config.HOTKEY_DCONF_PATH``), so it can be found,
 updated and removed without ever touching a shortcut the user made.
 
-Nothing here runs unless the user clicks a button in Preferences.
+Only a button in Preferences adds or removes the shortcut. At start the app may
+correct the command of a shortcut that exists already.
 """
 
 from __future__ import annotations
@@ -51,6 +52,11 @@ def _normalise(accelerator: str) -> tuple[int, int] | None:
     return Gdk.keyval_to_lower(key), int(modifiers)
 
 
+def _valid_path(path: str) -> bool:
+    """GLib ends the whole process if a settings path breaks these rules."""
+    return path.startswith("/") and path.endswith("/") and "//" not in path
+
+
 def find_conflicts(binding: str) -> list[str]:
     """Everything that already uses ``binding``, as "schema key 'value'" strings.
 
@@ -78,7 +84,7 @@ def find_conflicts(binding: str) -> list[str]:
                     hits.append(f"{schema_id} {key} '{accelerator}'")
     if available():
         for path in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
-            if path == config.HOTKEY_DCONF_PATH:
+            if path == config.HOTKEY_DCONF_PATH or not _valid_path(path):
                 continue
             entry = Gio.Settings.new_with_path(CUSTOM, path)
             accelerator = entry.get_string("binding")
@@ -122,6 +128,17 @@ def install(command: str, binding: str = config.HOTKEY_DEFAULT) -> list[str]:
     Gio.Settings.sync()
     log.info("shortcut installed: %s", binding)
     return []
+
+
+def update_command(command: str) -> None:
+    """Let our shortcut run ``command``, if it is installed. Never adds a shortcut."""
+    if current() is None:
+        return
+    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    if entry.get_string("command") != command:
+        entry.set_string("command", command)
+        Gio.Settings.sync()
+        log.info("shortcut command updated")
 
 
 def uninstall() -> None:

@@ -230,14 +230,14 @@ seconds (`ChattyLLMInputForm.vue:2000`).
 | --- | --- | --- |
 | **417** | `{"task_status": 1, "slow_pickup": bool}` | Scheduled. `slow_pickup` is true when the task waited more than 5 minutes to start (`:617-623`). |
 | **417** | `{"task_status": 2, "slow_pickup": bool, "task_output": {...} or null}` | Running; `task_output` is the partial output, if the provider streams (`:624-626`). For audio tasks, ignore it. |
-| **417** | `{"task_status": 3}` | Task finished but the listener has not stored the message yet. Keep polling (`:613-616`). |
+| **417** | `{"task_status": 3}` | Task finished but the listener has not stored the message yet. Keep polling (`:613-616`). If the text to speech after a confirmation fails, the listener can stop with an exception, and then this answer never ends, so a client needs its own limit. |
 | **200** | Assistant Message + `sessionAgencyPendingActions` | Done (`:598-609`). |
 | 400 | `{"error":"task_failed_or_canceled","task_status":4 or 5,"userFacingErrorMessage": string or null}` | Failed (4) or cancelled (5) (`:628-633`). |
 | 400 | `{"error":"task_query_failed"}` / `{"error":"unknown_error","task_status":n}` | `:595-596, 635`. |
 | 404 | `{"error":"Session not found"}` / `{"error":"task_not_found"}` | `:586-594`. |
 | 401 | `{"error":"User not logged in"}` | `:582-584`. |
 
-So: 417 means "keep waiting". It is not an error.
+So: 417 means "keep waiting". It is not an error, except status 3 that does not end.
 
 ### 4.3 The final assistant message (audio turn)
 

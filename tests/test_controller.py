@@ -2,6 +2,8 @@
 """The controller runs the effects against the shared fakes."""
 
 import logging
+import shutil
+import stat
 
 import pytest
 
@@ -609,6 +611,57 @@ def test_shutdown_ends_the_conversation_and_releases_audio():
     assert not app.audio.mic_open and app.scheduler.pending == 0
 
 
+def test_shutdown_while_thinking_leaves_no_local_audio():
+    """The job may still run when the process ends, so nobody else would delete the files."""
+    app = App(runner=DeferredRunner())
+    app.start()
+    app.runner.run_all()
+    app.speak()
+    (config.answers_dir() / "partial.mp3").write_bytes(b"x")
+    assert len(app.temp_files()) == 2
+    app.controller.shutdown()
+    assert app.temp_files() == []
+
+
+@pytest.mark.parametrize("ledger_works", [True, False])
+def test_recording_is_deleted_right_after_the_upload(monkeypatch, ledger_works):
+    seen = []
+
+    class Backend(FakeAssistantBackend):
+        def _finish(self, queue, answer_dir):
+            seen.append(App.temp_files())  # the Assistant works for minutes now
+            return super()._finish(queue, answer_dir)
+
+    def full(_):
+        raise OSError("disk full")
+
+    app = App(backend=Backend())
+    if not ledger_works:
+        monkeypatch.setattr(app.ledger, "add", full)
+    app.start()
+    app.speak()
+    assert seen == [[]]
+
+
+def test_removed_cache_folder_is_created_again():
+    app = App()
+    shutil.rmtree(config.recordings_dir().parent)
+    app.start()
+    folder = config.user_cache_dir() / "recordings"
+    assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(folder.parent.stat().st_mode) == 0o700
+    app.speak()
+    assert app.observer.args_of("assistant_text") == [("You have one meeting.",)]
+
+
+def test_stopped_start_does_not_ask_the_server():
+    app = App(runner=DeferredRunner())
+    app.start()
+    app.handle(ESC)
+    app.runner.run_all()
+    assert app.backend.calls == []
+
+
 def test_every_conversation_ends_exactly_once_under_fast_toggling():
     app = App(runner=DeferredRunner(), backend=FakeAssistantBackend(with_audio=True), defer_cancel=True)
     for i in range(200):
@@ -639,6 +692,27 @@ def test_playback_error_continues_listening():
     app.audio.finish_playback(PlaybackResult.ERROR)
     app.quiet()
     assert app.audio.mic_open
+    assert app.audio.earcons == [Earcon.GOT_IT, Earcon.ATTENTION]  # nothing was heard: say so
+
+
+def test_listening_cue_plays_before_the_microphone_opens():
+    app = App()
+    app.controller._listening_cue = lambda: True
+    app.start()
+    assert app.audio.earcons == [Earcon.LISTENING] and not app.audio.mic_open
+    app.quiet()
+    assert app.audio.mic_open
+    app.speak()  # text-only answer
+    app.quiet()
+    assert app.audio.mic_open
+    assert app.audio.earcons == [Earcon.LISTENING, Earcon.GOT_IT, Earcon.ATTENTION, Earcon.LISTENING]
+    app.handle(ESC)
+    app.start()
+    app.handle(ESC)  # during the cue
+    app.start()
+    app.quiet()
+    assert app.audio.earcons.count(Earcon.LISTENING) == 4
+    assert app.audio.mic_open and app.audio.violations == []
 
 
 def test_a_backend_without_its_account_is_refused():

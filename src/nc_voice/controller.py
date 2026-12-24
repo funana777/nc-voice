@@ -96,7 +96,10 @@ class Controller:
         recording_format: AudioFormat = config.RECORDING_FORMAT,
         clock: Callable[[], float] = time.time,
         earcons: EarconDesign = config.EARCONS,
+        listening_cue: Callable[[], bool] = lambda: False,
     ) -> None:
+        """``listening_cue`` says whether a sound tells the user that the microphone opens:
+        with a screen reader, which cannot say it without being recorded."""
         self._audio = audio
         self._runner = runner
         self._scheduler = scheduler
@@ -110,6 +113,7 @@ class Controller:
         self._extension = config.AUDIO_FORMAT_FILES[recording_format][0]
         self._clock = clock
         self._earcons = earcons
+        self._listening_cue = listening_cue
         self._observers: list[ConversationObserver] = []
 
         self._queue: deque[Event] = deque()
@@ -128,6 +132,7 @@ class Controller:
         # Microphone. It opens only when no earcon plays and the previous recorder has closed.
         self._recording: Path | None = None  # from start_recording until its on_done
         self._waiting_token: int | None = None  # StartRecording that cannot run yet
+        self._cue_played = False  # for the waiting StartRecording
         self._earcon_timers: set[int] = set()  # one per earcon that is still playing
         self._quiet_callbacks: list[Callable[[], None]] = []
 
@@ -144,7 +149,7 @@ class Controller:
         """Use another connection after login or logout.
 
         ``server`` and ``user_id`` go with every backend: an upload that is not in the
-        ledger of its account would only be found by the next start's folder scan.
+        ledger of its account would only be found by the folder scan.
 
         A running conversation is stopped when the account goes away or changes,
         because its chat session belongs to the old account.
@@ -200,7 +205,7 @@ class Controller:
             fn()
 
     def shutdown(self) -> None:
-        """End a running conversation and release the audio devices."""
+        """End a running conversation, release the audio devices and delete all local audio."""
         if self.active:
             self.handle(Stop(StopSource.QUIT))
         for handle in self._earcon_timers:
@@ -208,6 +213,10 @@ class Controller:
         self._earcon_timers.clear()
         self._quiet_callbacks.clear()
         self._audio.shutdown()
+        # Also files of jobs that still run: their results do not count any more, and the
+        # process may end before they do.
+        self._delete_files(self._recordings_dir, set())
+        self._delete_files(self._answers_dir, set())
 
     # --- event loop ------------------------------------------------------------
 
@@ -240,6 +249,7 @@ class Controller:
                 self._start_prepare(token)
             case StartRecording(token=token):
                 self._waiting_token = token
+                self._cue_played = False
                 self._open_microphone_if_possible()
             case CancelRecording():
                 self._waiting_token = None
@@ -329,6 +339,10 @@ class Controller:
     def _open_microphone_if_possible(self) -> None:
         if self._waiting_token is None or self._earcon_timers or self._recording is not None:
             return
+        if self._listening_cue() and not self._cue_played:
+            self._cue_played = True
+            self._play_earcon(Earcon.LISTENING)  # calls this again when it has finished
+            return
         token, self._waiting_token = self._waiting_token, None
         path = self._recordings_dir / f"{uuid4().hex}.{self._extension}"
         self._recording = path
@@ -345,6 +359,7 @@ class Controller:
 
         self._notify("stage_changed", Stage.LISTENING, False)
         try:
+            config.ensure_private_dirs(self._recordings_dir)  # a cleaning tool may have removed the cache
             self._audio.start_recording(path, lambda: self.handle(SpeechStarted(token)), on_done)
         except Exception:
             log.exception("Could not open the microphone")
@@ -401,6 +416,8 @@ class Controller:
         """WORKER THREAD. Check the server parts and create the chat session."""
         if backend is None:
             raise NotLoggedInError("no account")
+        if cancel.is_set():
+            raise OperationCancelled("stopped before the server check")
         check = self._cached_check(backend)
         if check is None:
             check = backend.check_server()
@@ -433,7 +450,7 @@ class Controller:
             if backend is None or account is None:
                 raise NotLoggedInError("no account")
             return backend.run_voice_turn(session_id, path, self._answers_dir, cancel,
-                                          lambda uploaded: self._on_uploaded(account, uploaded))
+                                          lambda uploaded: self._on_uploaded(account, uploaded, path))
 
         self._submit(job, lambda result: TurnDone(token, result),
                      lambda error: TurnFailed(token, error), recording=path)
@@ -448,14 +465,16 @@ class Controller:
 
         self._submit(job, lambda result: TurnDone(token, result), lambda error: TurnFailed(token, error))
 
-    def _on_uploaded(self, account: tuple[str, str], uploaded: UploadedFile) -> None:
-        """WORKER THREAD. Remember the upload so that it is deleted after 48 h."""
+    def _on_uploaded(self, account: tuple[str, str], uploaded: UploadedFile, recording: Path) -> None:
+        """WORKER THREAD. Remember the upload so that it is deleted after 48 h. The local
+        file has done its job: the answer can take minutes, so do not wait for that."""
+        self._unlink(recording)
         server, user_id = account
         try:
             self._ledger.add(LedgerEntry(LedgerKind.INPUT, uploaded.file_id, uploaded.file_path,
                                          uploaded.uploaded_at, server, user_id))
         except OSError:
-            # The turn can go on: the folder scan at the next start finds this file.
+            # The turn can go on: the folder scan finds this file.
             log.exception("Could not save upload %d in the list of recordings", uploaded.file_id)
 
     # --- temp files --------------------------------------------------------------------------

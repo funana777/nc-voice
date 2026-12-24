@@ -238,6 +238,50 @@ def test_exec_line_is_parsed_back_to_the_same_path(repo: Path, tmp_path: Path) -
     assert snapshot(home) == {}
 
 
+def test_icons_of_other_apps_stay_visible(repo: Path, home: Path) -> None:
+    """Other installers do not refresh an icon cache in the home folder, so there must be none."""
+    icons = home / ".local/share/icons/hicolor"
+    assert install(repo, home).returncode == 0
+    assert not (icons / "icon-theme.cache").exists()
+
+    # An older version of this script made one: the update removes it.
+    manifest = home / ".local/share/nc-voice/install-manifest"
+    (icons / "icon-theme.cache").write_text("old")
+    with manifest.open("a") as file:
+        file.write(f"cache\t{icons}/icon-theme.cache\t-\n")
+    assert install(repo, home).returncode == 0
+    assert not (icons / "icon-theme.cache").exists()
+    assert "icon-theme.cache" not in manifest.read_text()
+    assert install(repo, home, "--uninstall").returncode == 0
+    assert snapshot(home) == {}
+
+
+def test_uninstall_removes_the_icon_cache_of_an_older_version(repo: Path, home: Path) -> None:
+    assert install(repo, home).returncode == 0
+    cache = home / ".local/share/icons/hicolor/icon-theme.cache"
+    cache.write_text("old")
+    other = cache.parent / "scalable/apps/other.svg"
+    other.write_text("<svg/>")
+    with (home / ".local/share/nc-voice/install-manifest").open("a") as file:
+        file.write(f"cache\t{cache}\t-\n")
+    assert install(repo, home, "--uninstall").returncode == 0
+    assert not cache.exists() and other.exists()
+
+
+@pytest.mark.skipif(shutil.which("gtk-update-icon-cache") is None, reason="needs gtk-update-icon-cache")
+def test_foreign_icon_cache_is_refreshed_and_kept(repo: Path, home: Path) -> None:
+    cache = home / ".local/share/icons/hicolor/icon-theme.cache"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("old")
+    other = cache.parent / "scalable/apps/other.svg"
+    other.parent.mkdir(parents=True)
+    other.write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    assert install(repo, home).returncode == 0
+    assert APP_ID.encode() in cache.read_bytes()
+    assert install(repo, home, "--uninstall").returncode == 0
+    assert cache.exists() and APP_ID.encode() not in cache.read_bytes()
+
+
 def test_uninstall_restores_an_empty_home(repo: Path, home: Path) -> None:
     assert install(repo, home).returncode == 0
     installed = snapshot(home)
@@ -475,6 +519,17 @@ def test_license_is_the_complete_agpl_v3() -> None:
     assert text.lstrip().startswith("GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007")
     assert "13. Remote Network Interaction" in text
     assert "END OF TERMS AND CONDITIONS" in text
+
+
+def test_readme_success_signs_are_real() -> None:
+    """A beginner must not take a failure for success."""
+    text = (ROOT / "README.md").read_text()
+    install_part = text[text.index("## Install"):text.index("## Your first conversation")]
+    assert "Cloning into" not in text  # git prints it also before it fails
+    assert install_part.index("sudo apt update") < install_part.index("sudo apt install python3-gi")
+    assert "`fatal:`" in install_part and "`Abort.`" in install_part
+    # Closing the terminal ends a program that was started in it.
+    assert ".local/bin/nc-voice" not in install_part and "**Super**" in install_part
 
 
 def test_readme_links_and_commands_exist() -> None:

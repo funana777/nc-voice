@@ -11,6 +11,7 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 import gi
@@ -20,13 +21,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import __version__, config, hotkey  # noqa: E402
+from . import __version__, autostart, config, hotkey  # noqa: E402
 from .account import AccountManager, Keyring  # noqa: E402
 from .api import NCClient  # noqa: E402
 from .audio import GstAudioBackend  # noqa: E402
 from .cleanup import CleanupService, Ledger  # noqa: E402
 from .controller import Controller  # noqa: E402
 from .conversation import Conversation  # noqa: E402
+from .screenlock import ScreenLock  # noqa: E402
 from .settings import SettingsStore  # noqa: E402
 from .tray import TrayIcon, TrayMenuItem  # noqa: E402
 from .types import (  # noqa: E402
@@ -36,14 +38,17 @@ from .types import (  # noqa: E402
     Credentials,
     EndReason,
     ErrorKind,
+    PendingAction,
     Stage,
     Start,
     StartSource,
     Stop,
+    StopSource,
     Toggle,
     TrayState,
     WakeWordStatus,
 )
+from .ui.a11y import screen_reader_on  # noqa: E402
 from .ui.preferences import PreferencesDeps, PreferencesDialog  # noqa: E402
 from .ui.window import ConversationWindow  # noqa: E402
 from .wakeword import WakeWordService  # noqa: E402
@@ -53,15 +58,44 @@ log = logging.getLogger(__name__)
 
 _ITEM_TOGGLE = 1
 _NOTIFICATION_ID = "wake-word"
+_CONFIRM_NOTIFICATION_ID = "confirm"
 _EXIT_GRACE_S = 2.0
+_KEYRING_GRACE_MS = 2_000
+# A stopped conversation job can wait up to two minutes for a slow upload. With this many
+# threads, stopping and starting again does not have to wait for it.
+_CONVERSATION_THREADS = 16
+
+
+def _installed_launcher(launcher: str) -> str | None:
+    """The link that install.sh makes, if it starts this copy of the app. It stays the
+    same when the folder of the app is moved."""
+    link = Path.home() / ".local" / "bin" / "nc-voice"
+    try:
+        return str(link) if os.path.samefile(link, launcher) else None
+    except OSError:
+        return None
 
 
 def launcher_command() -> str:
     """The shell-quoted command that starts NC Voice from outside (shortcut, autostart)."""
     launcher = os.environ.get("NC_VOICE_LAUNCHER") or shutil.which("nc-voice")
     if launcher:
+        launcher = _installed_launcher(launcher) or launcher
         return shlex.quote(os.path.abspath(launcher))
     return f"{shlex.quote(sys.executable)} -m nc_voice"
+
+
+def _update_installed_commands() -> None:
+    """Repair our shortcut and autostart entry if they start the app from an old place."""
+    launcher = os.environ.get("NC_VOICE_LAUNCHER")
+    if not launcher or _installed_launcher(launcher) is None:
+        return  # started from a checkout that is not installed
+    command = launcher_command()
+    try:
+        hotkey.update_command(f"{command} --toggle")
+        autostart.update_command(command)
+    except Exception:
+        log.exception("Could not check the shortcut and the autostart entry")
 
 
 def tray_state(stage: Stage, wake_word: WakeWordStatus) -> TrayState:
@@ -86,6 +120,12 @@ class _AppObserver(ConversationObserver):
 
     def stage_changed(self, stage: Stage, speech_detected: bool) -> None:
         self._app._stage_changed(stage)
+
+    def confirmation_requested(self, prompt: str, actions: tuple[PendingAction, ...]) -> None:
+        self._app._confirmation_requested()
+
+    def confirmation_hidden(self) -> None:
+        self._app.withdraw_notification(_CONFIRM_NOTIFICATION_ID)
 
     def conversation_ended(self, reason: EndReason, error: AppError | None) -> None:
         self._app._conversation_ended(error)
@@ -117,6 +157,10 @@ class NCVoiceApp(Adw.Application):
         self._preferences: PreferencesDialog | None = None
         self._tray: TrayIcon | None = None
         self._quitting = False
+        self._quit_timer = 0
+        self._screen_lock: ScreenLock | None = None
+        self._locked = False  # the GNOME screen lock is on
+        self._login_refused = False  # the last conversation ended with a 401
 
     # ---- GApplication ------------------------------------------------------
     def do_handle_local_options(self, options: GLib.VariantDict) -> int:
@@ -130,19 +174,20 @@ class NCVoiceApp(Adw.Application):
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
         self.hold()  # stay ready for the shortcut without a window
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, number, self._quit_on_signal)
         icons = self._add_icons()
 
         self._worker = Worker()
+        self._conversation_worker = Worker(max_workers=_CONVERSATION_THREADS)
         scheduler = GLibScheduler()
         self._settings = SettingsStore()
         self._account = AccountManager(self._settings, Keyring(), self._worker)
         ledger = Ledger()
         self._cleanup = CleanupService(ledger, self._worker, scheduler)
         self._controller = Controller(
-            audio=GstAudioBackend(), runner=self._worker, scheduler=scheduler, ledger=ledger,
-            machine=Conversation(),
+            audio=GstAudioBackend(), runner=self._conversation_worker, scheduler=scheduler,
+            ledger=ledger, machine=Conversation(), listening_cue=screen_reader_on,
         )
         self._wake_word = WakeWordService(self._worker, self._wake_word_heard)
         self._window = ConversationWindow(
@@ -161,6 +206,8 @@ class NCVoiceApp(Adw.Application):
         self._wake_word.connect_status(self._wake_word_status_changed)
         self._add_actions()
         self._start_tray(icons)
+        _update_installed_commands()
+        self._watch_screen_lock()
         self._load_account()
 
     def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
@@ -229,6 +276,24 @@ class NCVoiceApp(Adw.Application):
         )
         self._tray.start()
 
+    def _watch_screen_lock(self) -> None:
+        connection = self.get_dbus_connection()
+        if connection is not None:
+            self._screen_lock = ScreenLock(connection, self._screen_lock_changed)
+            self._screen_lock.start()
+
+    def _screen_lock_changed(self, locked: bool) -> None:
+        """Behind the lock screen nobody sees the indicators, and anybody could talk to
+        the Assistant. So the microphone stays closed until the user is back."""
+        if self._quitting:
+            return
+        self._locked = locked
+        if locked:
+            self._controller.handle(Stop(StopSource.SCREEN_LOCK))
+            self._wake_word.pause()
+        else:
+            self._controller.when_quiet(self._resume_wake_word)
+
     # ---- account -----------------------------------------------------------
     def _load_account(self) -> None:
         if self._account_busy or self._window.logging_in:
@@ -239,6 +304,8 @@ class NCVoiceApp(Adw.Application):
         self._account.load(self._account_loaded)
 
     def _account_loaded(self, credentials: Credentials | None, error: AppError | None) -> None:
+        if self._quitting:
+            return
         self._account_busy = False
         if credentials is not None:
             self._use_account(credentials)
@@ -256,6 +323,7 @@ class NCVoiceApp(Adw.Application):
 
     def _use_account(self, credentials: Credentials) -> None:
         self._credentials = credentials
+        self._login_refused = False
         self._window.set_login_server(credentials.server)
         self._connect_client()
         self._window.show_conversation()
@@ -297,6 +365,8 @@ class NCVoiceApp(Adw.Application):
 
     # ---- conversation ------------------------------------------------------
     def _toggle(self, source: StartSource) -> None:
+        if self._locked:
+            return
         if self._load_error is not None:
             self._load_account()
         if self._account_busy:
@@ -308,7 +378,7 @@ class NCVoiceApp(Adw.Application):
             self._controller.handle(Toggle(source))
 
     def _wake_word_heard(self) -> None:
-        if self._credentials is not None and not self._window.logging_in:
+        if self._credentials is not None and not self._locked and not self._window.logging_in:
             self._controller.handle(Start(StartSource.WAKE_WORD))
 
     def _conversation_started(self) -> None:
@@ -322,24 +392,41 @@ class NCVoiceApp(Adw.Application):
         self._stage = stage
         self._update_tray()
 
+    def _confirmation_requested(self) -> None:
+        """The answer is due in one minute, but the window may be hidden behind another one."""
+        if self._window.is_active():
+            return
+        notification = Gio.Notification.new("The Assistant asks for your confirmation")
+        notification.set_body("Open NC Voice to confirm or cancel.")
+        notification.set_priority(Gio.NotificationPriority.HIGH)
+        notification.set_default_action("app.show")
+        self.send_notification(_CONFIRM_NOTIFICATION_ID, notification)
+
     def _conversation_ended(self, error: AppError | None) -> None:
         self.lookup_action("preferences").set_enabled(True)
         if self._tray is not None:
             self._tray.set_item_label(_ITEM_TOGGLE, "Start conversation")
+        self._login_refused = error is not None and error.kind is ErrorKind.AUTH
         if self._credentials is not None:
             # Only after the goodbye sound: it must not reach an open microphone.
             self._controller.when_quiet(self._resume_wake_word)
-            if error is not None and error.kind is ErrorKind.AUTH:
+            if self._login_refused:
                 self._window.show_login(self._credentials.server, error)
 
     def _resume_wake_word(self) -> None:
         if (
-            self._credentials is not None
+            self._wake_word_allowed
             and not self._quitting
             and not self._controller.active
             and self._settings.load().wake_word_enabled
         ):
             self._wake_word.resume()
+
+    @property
+    def _wake_word_allowed(self) -> bool:
+        """Not without an account, not behind the lock screen, and not on the login page
+        after a refused login: it does not show that the microphone is on."""
+        return self._credentials is not None and not self._locked and not self._login_refused
 
     # ---- microphone indicators ---------------------------------------------
     def _enable_wake_word(self) -> WakeWordStatus:
@@ -347,7 +434,7 @@ class NCVoiceApp(Adw.Application):
         if self._credentials is None:
             return self._wake_word.status
         # The microphone stays closed during a conversation and while a sound plays (F9).
-        blocked = self._controller.active or not self._controller.quiet
+        blocked = self._controller.active or not self._controller.quiet or not self._wake_word_allowed
         status = self._wake_word.enable(paused=blocked)
         if blocked and not self._controller.active:
             self._controller.when_quiet(self._resume_wake_word)
@@ -432,11 +519,23 @@ class NCVoiceApp(Adw.Application):
         self._wake_word.disable()
         self._update_notification()
         self._cleanup.stop()
+        if self._screen_lock is not None:
+            self._screen_lock.stop()
         if self._tray is not None:
             self._tray.stop()
-        self._worker.shutdown()
-        self.release()
-        self.quit()
+        # A logout may still be removing the password from the keyring.
+        self._quit_timer = GLib.timeout_add(_KEYRING_GRACE_MS, self._finish_quit)
+        self._account.when_idle(self._finish_quit)
+
+    def _finish_quit(self) -> bool:
+        if self._quit_timer:
+            GLib.source_remove(self._quit_timer)
+            self._quit_timer = 0
+            self._conversation_worker.shutdown()
+            self._worker.shutdown()
+            self.release()
+            self.quit()
+        return GLib.SOURCE_REMOVE
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -15,6 +15,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402
 from .. import config  # noqa: E402
 from ..account import AccountManager, LoginHandle  # noqa: E402
 from ..types import AppError, Credentials, ErrorKind  # noqa: E402
+from . import a11y  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ _TLS_HINT = (
     "Install your server's certificate on this computer, "
     "or choose a certificate file in Settings."
 )
+_WAITING_TEXT = "Continue in your browser…"
 
 
 class LoginPage(Gtk.Box):
@@ -95,7 +97,7 @@ class LoginPage(Gtk.Box):
         box = self._column()
         self._spinner = Gtk.Spinner(width_request=32, height_request=32)
         box.append(self._spinner)
-        box.append(self._text("Continue in your browser…", "title-2"))
+        box.append(self._text(_WAITING_TEXT, "title-2"))
         self._link_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self._link_box.append(self._text(
             "Log in there and allow access. If no browser opened, open this link yourself:"
@@ -166,6 +168,12 @@ class LoginPage(Gtk.Box):
             text = f"{text} {_TLS_HINT}"
         self._error.set_label(text)
         self._error.set_visible(bool(text))
+        if text:
+            self._say(text)
+
+    def _say(self, text: str) -> None:
+        """For screen readers: nothing else tells that the page has changed."""
+        a11y.announce(self, text, Gtk.AccessibleAnnouncementPriority.HIGH)
 
     # ---- login -------------------------------------------------------------
     def _begin(self) -> None:
@@ -177,6 +185,7 @@ class LoginPage(Gtk.Box):
         self._copy_button.set_label("Copy link")
         self._spinner.set_spinning(True)
         self._steps.set_visible_child_name("waiting")
+        self._say(_WAITING_TEXT)
         self._attempt += 1
         attempt = self._attempt
         handle = self._account.begin_login(

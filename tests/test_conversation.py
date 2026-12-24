@@ -126,7 +126,15 @@ ROWS = {
                                ask(6, ACTION), S.CONFIRMING, 6),
     "turn-failed": ("thinking", TurnFailed(3, ERR), fail(ERR), S.IDLE, 4),
     "confirm-turn-failed": ("thinking_confirm", TurnFailed(5, ERR), fail(ERR), S.IDLE, 6),
-    **{f"played-{r.value}": ("speaking", PlaybackFinished(4, r), listen(5), S.LISTENING, 5) for r in PlaybackResult},
+    **{f"played-{r.value}": ("speaking", PlaybackFinished(4, r), listen(5), S.LISTENING, 5)
+       for r in PlaybackResult if r is not PlaybackResult.ERROR},
+    "played-error": ("speaking", PlaybackFinished(4, PlaybackResult.ERROR),
+                     [PlayEarcon(Earcon.ATTENTION), *listen(5)], S.LISTENING, 5),
+    **{f"stop-after-confirm-{type(e).__name__}": (
+        "thinking_confirm", e,
+        [CancelNetwork(), ShowAssistantText("You already confirmed the action. It may still be carried out."),
+         *end(EndReason.USER_STOP)], S.IDLE, 6)
+       for e in (Stop(StopSource.ESCAPE), Toggle(StartSource.HOTKEY))},
     **{f"played-{r.value}-actions": ("speaking_actions", PlaybackFinished(4, r), ask(5, ACTION), S.CONFIRMING, 5)
        for r in PlaybackResult},
     "confirm": ("confirming", ConfirmChoice(True),

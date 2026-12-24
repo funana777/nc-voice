@@ -509,8 +509,9 @@ def test_recordings_are_deleted_after_48_hours(make_world):
     orphan = f"{folder}/2026-01-01_10.00.00 nc-voice-{'a' * 32}.wav"
     nc.add_file(orphan, mtime=uploaded - 49 * HOUR)
     moved = recordings.pop()
+    new_path = f"/alice/files/Music/my {moved.rpartition('/')[2]}"
     with nc.lock:  # the user moved one recording
-        nc.files["/alice/files/Music/moved.wav"] = nc.files.pop(moved)
+        nc.files[new_path] = nc.files.pop(moved)
 
     def clean_at(hours: float) -> None:
         world.now = uploaded + hours * HOUR
@@ -521,7 +522,7 @@ def test_recordings_are_deleted_after_48_hours(make_world):
     world.cleanup.start(world.client, nc.url, nc.user_id)
     world.until(lambda: not world.cleanup._running, "the first cleanup")
     assert orphan not in nc.files
-    assert recordings < set(nc.files) and "/alice/files/Music/moved.wav" in nc.files
+    assert recordings < set(nc.files) and new_path in nc.files
 
     nc.fail_next["/remote.php"] = [500] * 10  # one bad run changes nothing
     clean_at(48.1)
@@ -530,6 +531,26 @@ def test_recordings_are_deleted_after_48_hours(make_world):
     clean_at(48.1)
     assert {file_id for file_id, _, _ in nc.files.values()} == {own}
     assert world.ledger.entries() == [] and nc.trashbin == []  # deleted for good (F2)
+
+
+def test_a_reused_file_id_never_deletes_something_else(make_world):
+    """After a restored backup the server may give the id of a recording to another file."""
+    world = make_world(turn_script=[turn(), turn()])
+    nc = world.nc
+    world.start()
+    world.say_something()
+    world.say_something()
+    world.until_ended()
+    with nc.lock:
+        first, second = nc.files
+        nc.files["/alice/files/Documents/thesis.odt"] = nc.files.pop(first)
+        nc.files[f"/alice/files/Music/nc-voice-{'b' * 32}.wav"] = nc.files.pop(second)
+        files = dict(nc.files)
+    world.now = time.time() + 49 * HOUR
+    world.cleanup.start(world.client, nc.url, nc.user_id)
+    world.until(lambda: not world.cleanup._running, "the cleanup")
+    assert nc.files == files
+    assert world.ledger.entries() == []
 
 
 # ---- wake word, with the complete app ------------------------------------------------
