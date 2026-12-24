@@ -1,0 +1,1331 @@
+# NC Voice: architecture for version 1
+
+Status: binding design for the v1 implementation. Five work packages (WP1–WP5)
+build it in parallel. Each package owns its own files (section 11). Inputs:
+
+- `docs/requirements.md` (requirements)
+- `docs/api-contract.md` (server API contract, Assistant commit `d41f5eb`; "contract §n" below)
+- research results for audio, desktop and account. Their proof code is under
+  `/tmp/claude-0/s/838875835575/scratchpad/wf1/{audio,desktop,account}/`. It is not in
+  the repo, but work packages may copy from it.
+
+Already written, and shared by every package: `src/nc_voice/types.py` (all shared
+dataclasses, enums, events, effects, exceptions and interfaces),
+`src/nc_voice/__init__.py` (`__version__ = "0.1.0"`), and `tests/conftest.py`
+(sys.path, isolated XDG dirs, skip markers). **Code against `types.py` exactly.**
+If a type is missing or wrong, ask the architect. Do not add a parallel definition.
+
+Citations: `file:line` with no repo prefix refers to `/home/user/assistant`. "server
+master" means nextcloud/server at `44203b7`, copied to
+`/tmp/claude-0/s/838875835575/scratchpad/wf1/srv/`. **UNVERIFIED** marks anything not
+checked against code or by experiment.
+
+---
+
+## 1. Decisions, and how conflicts between the inputs were resolved
+
+| # | Topic | Conflict | Decision | Why |
+|---|---|---|---|---|
+| D1 | Upload format | Audio research recommends Ogg/Opus at 24 kbps. The contract (§9) recommends WAV. | **WAV, S16LE, 16 kHz, mono** (`config.RECORDING_FORMAT = AudioFormat.WAV`). Ogg/Opus and WebM/Opus stay available as a one-line config switch. | The web UI uploads WAV (`src/components/fields/AudioRecorderWrapper.vue:147`, `src/components/ChattyLLM/InputArea.vue:319`). Whether STT providers accept Opus is UNVERIFIED. Size does not matter here: the 30 s maximum utterance is 0.96 MB of WAV. |
+| D2 | Deleting spoken answers | Requirements: "Voice messages and spoken answers ... the app deletes its own files" after 48 h. Contract §8.2 and the account research: answer audio is a task output file in app data, which no client can reach. | **v1 deletes only its own uploads (recordings) after 48 h.** Answer audio is kept in memory or in a temp file and deleted locally right after playback. On the server, answer audio is removed by core task cleanup (about 6 months = `60*60*24*31*6` s on server master, `Manager.php:128`, `RemoveOldTasksBackgroundJob.php:32,41`). **Never** call `DELETE /ocs/v2.php/taskprocessing/task/{id}`: it deletes only the task row and orphans the file (server master `Manager.php:1210-1213`, `:2091-2113`). The README must say this plainly. | No server changes in v1. **Requirements text needs a product decision**; see section 12. |
+| D3 | Detecting the Context Agent | Contract §11.3: it is UNVERIFIED whether `GET /ocs/v2.php/taskprocessing/tasktypes` lists internal task types. | **Resolved: it does.** `taskTypes()` returns `getTaskTypesInternal()` (server master `core/Controller/TaskProcessingApiController.php:142-148`), which maps `Manager::getAvailableTaskTypes()` with no filter (`:66-133`). `getAvailableTaskTypes` includes every type that has a provider and only *marks* internal ones with `isInternal` (server master `lib/private/TaskProcessing/Manager.php:959-1023`, `'isInternal' => ... instanceof IInternalTaskType` at `:1008`). So the parts check uses that endpoint. Note: the server caches the list for 60 s (`:1021`). | Read on server master. Nextcloud 35/36 release branches were not checked (UNVERIFIED), but this is the same code path. |
+| D4 | Default hotkey | Requirements give Super+Space as an example. Desktop research: Super+Space is GNOME's input-source switcher (`org.gnome.desktop.wm.keybindings switch-input-source`). | **Super+Alt+Space** (`<Super><Alt>space`); the alternative offered is Ctrl+Super+Space. | Tested free in GNOME 46, mutter, Ubuntu Dock and Tiling Assistant (desktop research `test_hotkey.py`). |
+| D5 | Global hotkey mechanism | — | GNOME custom keybinding running `<absolute launcher> --toggle`, installed only on consent from Preferences. Single-instance `Adw.Application` with `HANDLES_COMMAND_LINE`. No XDG GlobalShortcuts portal. | xdg-desktop-portal-gnome 46 does not implement GlobalShortcuts (desktop research §1a). |
+| D6 | Agency confirmation | Contract §5.2: a spoken "yes" cannot confirm (a new voice message rejects the pending actions). | **Confirm / Cancel buttons** (Enter / Esc). Confirm sends `new_message` with empty content, then `generate?agencyConfirm=1`. **Cancel and Esc end the conversation without any request.** The session is abandoned, and pending actions run only when `generate` is called with `agencyConfirm != 0` on that session (`lib/Service/ChatService.php:772-806`). A 60 s timeout also ends the conversation. | This keeps Esc meaning "stop and end" in every state. It needs no extra round trip and no unverified agent behaviour. |
+| D7 | Session title | The brief suggests "NC Voice <date>". Contract §1.1 suggests leaving the title out, so the server titles the session from the first transcript. | Send `title = strftime("NC Voice %Y-%m-%d %H:%M")` (`config.CONVERSATION.session_title_format`). Setting the value to `None` gives the server behaviour. | Voice sessions are easy to recognise in the web UI. It is a one-line change if the product prefers transcript titles. |
+| D8 | Keyring schema name | Account research used `com.nextcloud.NCVoice.AppPassword`. | `io.github.funana777.NCVoice.AppPassword` (`config.KEYRING_SCHEMA`), attributes `server`, `loginName`. | Matches the app id. A third-party app should not use the `com.nextcloud` namespace. |
+| D9 | Server errors spoken out loud | The brief says "speak/show short error". | **Show** the short error text and play the `ERROR` earcon. Nothing is spoken. | v1 has no on-device TTS (requirements, Scope). A server TTS call during an error would often fail for the same reason. |
+| D10 | Answer audio format | The contract says it depends on the provider (§9). | Save the bytes with an extension derived from the sniffed `Content-Type` and play them with `playbin`, which detects the format itself. | — |
+| D11 | Mic source | — | `pulsesrc` (with `media.role=phone`, client name "NC Voice"); fall back to `autoaudiosrc`. | Audio research §1. On Ubuntu noble `pulsesrc` is in gstreamer1.0-plugins-good (checked with `dpkg -S` in this container). |
+| D12 | Trash bin | WebDAV DELETE moves files to the trash when files_trashbin is enabled. | v1 leaves deleted recordings in the trash bin. The trash's own expiry removes them. | Keeps v1 small. A possible follow-up is purging from `/remote.php/dav/trashbin/{uid}/trash` (section 12). |
+| D13 | Wake word | Requirements: optional "Hey Nextcloud", off by default, using Vosk. | `wakeword.py` (WP3). The grammar is `["hey next cloud", "[unk]"]`. It triggers only when a **final** Vosk result contains the tokens `hey next cloud` in a row. Re-checked here with `/tmp/claude-0/s/838875835575/scratchpad/vt.py`: "hey next cloud" matched; "next cloud [unk]", "hey next [unk]" and "[unk]" did not. The model zip has sha256 `30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498` (computed from the build-machine copy `vosk_model/m.zip`; that this copy is byte-identical to the download URL is UNVERIFIED). | — |
+| D14 | appsink/appsrc without GstApp typelib | The `GstApp` typelib (gir1.2-gst-plugins-base-1.0) is not installed in the container and is not in the apt list. | Use action signals only: `appsrc.emit("push-buffer", buf)`, `appsink.emit("pull-sample")` in a `new-sample` handler. | Checked in this container: appsink with `emit-signals=true` delivered 20 buffers through `emit("pull-sample")`, on a streaming thread (`Dummy-1`). |
+
+---
+
+## 2. Package layout
+
+```
+nc-voice/
+├── LICENSE                         AGPL-3.0-or-later full text            (WP5)
+├── README.md                                                              (WP5)
+├── pyproject.toml                  metadata + pytest config, no pip deps  (WP5)
+├── .gitignore                                                             (WP5)
+├── docs/
+│   ├── requirements.md, api-contract.md (existing)
+│   └── architecture.md             this file                              (architect)
+├── scripts/
+│   ├── nc-voice                    launcher (bash)                        (WP5)
+│   ├── install.sh                  user-local install / --uninstall      (WP5)
+│   ├── install-wakeword.sh         venv --system-site-packages + vosk    (WP5)
+│   └── run-tests.sh                dbus-run-session + xvfb-run + pytest  (WP5)
+├── data/                                                                  (WP4)
+│   ├── io.github.funana777.NCVoice.desktop
+│   ├── io.github.funana777.NCVoice.metainfo.xml        (optional)
+│   └── icons/hicolor/
+│       ├── scalable/apps/io.github.funana777.NCVoice.svg
+│       └── symbolic/apps/io.github.funana777.NCVoice-symbolic.svg
+│                            io.github.funana777.NCVoice-listening-symbolic.svg
+│                            io.github.funana777.NCVoice-wakeword-symbolic.svg
+├── src/nc_voice/
+│   ├── __init__.py          version                                  (architect, done)
+│   ├── __main__.py          `python -m nc_voice`                     (WP4)
+│   ├── types.py             shared types                             (architect, done)
+│   ├── config.py            ALL behaviour values + paths + messages  (WP1)
+│   ├── settings.py          settings.json (non-secret)               (WP1)
+│   ├── worker.py            thread pool -> GLib.idle_add; scheduler  (WP1)
+│   ├── conversation.py      pure state machine                       (WP1)
+│   ├── controller.py        executes effects; glue, no Gtk           (WP1)
+│   ├── cleanup.py           ledger + 48 h deletion                   (WP1)
+│   ├── api.py               Nextcloud HTTP client (Assistant+WebDAV) (WP2)
+│   ├── account.py           Login Flow v2, keyring, logout           (WP2)
+│   ├── audio.py             VAD, recorder, player, earcons           (WP3)
+│   ├── wakeword.py          Vosk wake word + model download          (WP3)
+│   ├── tray.py              StatusNotifierItem + dbusmenu (Gio)      (WP4)
+│   ├── hotkey.py            GNOME custom shortcut                    (WP4)
+│   ├── autostart.py         ~/.config/autostart entry                (WP4)
+│   ├── app.py               Adw.Application, composition root        (WP4)
+│   └── ui/
+│       ├── __init__.py                                               (WP4)
+│       ├── window.py        conversation window                      (WP4)
+│       ├── login.py         login page widget                        (WP4)
+│       └── preferences.py   Adw.PreferencesDialog                    (WP4)
+└── tests/                   see section 10
+```
+
+### Running and installing (system Python 3.12, apt only)
+
+apt line for the README (all Ubuntu 24.04 packages):
+
+```
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gir1.2-secret-1 \
+  python3-requests gnome-keyring
+# only for the optional wake word:   sudo apt install python3-venv
+# only for running the tests:        sudo apt install python3-pytest xvfb dbus-x11 espeak-ng
+```
+
+(`pulsesrc`, `level`, `wavenc` and `mpg123audiodec` come from gstreamer1.0-plugins-good.
+`playbin`, `appsrc`, `appsink`, `opusenc` and `oggmux` come from plugins-base. Checked
+with `dpkg -S` in this container. `dbus-x11` provides `dbus-run-session`;
+that it is the right package name on noble is UNVERIFIED, since it may be `dbus-daemon`.)
+
+- `scripts/nc-voice` (bash): `REPO=$(dirname "$(dirname "$(readlink -f "$0")")")`.
+  It exports `PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"`,
+  `NC_VOICE_LAUNCHER="$(readlink -f "$0")"` and `NC_VOICE_DATA_DIR="$REPO/data"`. It
+  picks `PY="${XDG_DATA_HOME:-$HOME/.local/share}/nc-voice/venv/bin/python"` if that is
+  executable, else `/usr/bin/python3`. Then it runs `exec "$PY" -m nc_voice "$@"`.
+- `scripts/install.sh` (no sudo):
+  - Links `~/.local/bin/nc-voice` to `$REPO/scripts/nc-voice`.
+  - Installs the desktop file to `~/.local/share/applications/` and rewrites `Exec=` to the
+    absolute launcher path.
+  - Copies the icons to `~/.local/share/icons/hicolor/...`.
+  - Runs `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor` and
+    `update-desktop-database ~/.local/share/applications` if they exist.
+  - Prints the apt line if `python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); gi.require_version("Gst","1.0"); gi.require_version("Secret","1"); import requests'` fails.
+  - `--uninstall` reverses everything. It does not delete settings, the keyring entry or
+    models; it prints where they are.
+- `scripts/install-wakeword.sh` runs
+  `python3 -m venv --system-site-packages "$VENV"` (the same path the launcher checks),
+  then `"$VENV/bin/pip" install "vosk==0.3.45"`, then checks that
+  `"$VENV/bin/python" -c "import gi, vosk"` works. This handles PEP 668: nothing is
+  installed into system Python. It does **not** download the model; the app does that on
+  consent.
+- `scripts/run-tests.sh`: `cd "$REPO" && dbus-run-session -- xvfb-run -a /usr/bin/python3 -m pytest -q "$@"`.
+  If the venv exists, use its python so the vosk tests can run.
+- `pyproject.toml`:
+  - `[project] name="nc-voice" version="0.1.0" requires-python=">=3.12" license="AGPL-3.0-or-later"`
+    with **no** `dependencies`. They come from apt; listing them would make pip try PyPI
+    builds of PyGObject.
+  - `[project.optional-dependencies] wakeword=["vosk==0.3.45"]`
+  - `[project.scripts] nc-voice="nc_voice.app:main"`
+  - `[tool.setuptools.packages.find] where=["src"]`
+  - `[tool.pytest.ini_options] testpaths=["tests"]`
+
+---
+
+## 3. Dependency graph and threading rules
+
+### 3.1 Allowed imports (acyclic; arrows mean "may import")
+
+```
+types      -> (stdlib only)
+config     -> types                                  (stdlib only, no gi)
+settings   -> types, config                          (stdlib only)
+conversation -> types, config                        (stdlib only)  ← unit-testable without gi
+cleanup    -> types, config                          (stdlib only; CleanupService takes TaskRunner/Scheduler by injection)
+worker     -> types            + gi: GLib
+controller -> types, config, conversation, cleanup   + gi: none (GLib only via injected worker objects)
+api        -> types, config    + requests            (no gi)
+account    -> types, config, api, settings + gi: GLib, Secret   (no Gtk)
+audio      -> types, config    + gi: GLib, Gst
+wakeword   -> types, config    + gi: GLib, Gst; requests; vosk (lazy, inside functions)
+hotkey     -> config           + gi: Gio, Gtk (accelerator_parse only)
+autostart  -> config           + gi: GLib, Gio
+tray       -> types, config    + gi: Gio, GLib
+ui.login   -> types, config, account                        + Gtk, Adw
+ui.window  -> types, config, ui.login                       + Gtk, Adw
+ui.preferences -> types, config, settings, account, hotkey, autostart, wakeword + Gtk, Adw
+app        -> everything above
+__main__   -> app
+```
+
+Forbidden: any module importing `app`. `conversation`, `config`, `settings`,
+`cleanup` and `types` importing `gi` or `requests`. `api` importing `gi`. Any
+non-UI module importing `Gtk`/`Adw` (`hotkey` may import Gtk only for
+`Gtk.accelerator_parse`).
+
+### 3.2 Threading rules (all packages)
+
+1. **Main thread** = the GTK main loop (default GLib main context). All GTK, all
+   GStreamer state changes, `bus.add_signal_watch()`, libsecret async calls,
+   `Controller.handle()` and every observer callback run here.
+2. **Network is never on the main thread.** `api.py` and the sync helpers in `account.py`
+   block. They are called only inside `worker.Worker.submit(fn, on_done, on_error)`, which
+   runs `fn` in a `concurrent.futures.ThreadPoolExecutor(max_workers=4,
+   thread_name_prefix="ncv-worker")` and delivers `on_done(result)` /
+   `on_error(exc)` with `GLib.idle_add` on the main thread.
+3. **GStreamer**: bus messages are read with `bus.add_signal_watch()`, called on the main
+   thread, so handlers run on the main thread. Never use `bus.set_sync_handler` for logic.
+   The one streaming-thread callback allowed is `wakeword`'s appsink `new-sample` handler.
+   It may only feed Vosk and must hand detections over with `GLib.idle_add`.
+4. Callbacks that cross threads (`on_uploaded` in `run_voice_turn`, called on a worker
+   thread) must touch only thread-safe objects (`cleanup.Ledger` is thread-safe).
+5. **Cancellation**: every network job gets a `threading.Event`. `api.py` checks it between
+   HTTP calls and sleeps with `cancel.wait(interval)` while polling. In-flight HTTP calls
+   are not interrupted; their results are dropped by token (section 5).
+6. **Blocking sync libsecret calls** are allowed only in worker threads. The app uses
+   async calls on the main thread (an unlock or create prompt can block).
+
+---
+
+## 4. Module specifications
+
+Signatures are binding; private helpers are free. Every public function has a docstring.
+Use `logging.getLogger(__name__)`. **Never log** app passwords, poll tokens,
+`Authorization` headers or audio bytes.
+
+### 4.1 `config.py` (WP1): the ONE place for behaviour values
+
+Stdlib only. Implement **exactly these names and values** (other packages already code
+against them):
+
+```python
+from pathlib import Path
+import os, time
+from .types import (AudioFormat, ConversationDesign, Earcon, EarconDesign, EarconSpec, ErrorKind,
+                    NetworkDesign, RetentionDesign, ServerPart, Stage, StageInfo, TrayState,
+                    VoiceDesign, WakeWordDesign, AppError, NCError)
+from . import __version__
+
+APP_ID = "io.github.funana777.NCVoice"
+APP_NAME = "NC Voice"
+DIR_NAME = "nc-voice"
+KEYRING_SCHEMA = "io.github.funana777.NCVoice.AppPassword"
+
+VOICE = VoiceDesign(level_interval_ms=50, speech_start_db=-38.0, speech_keep_db=-45.0,
+    noise_margin_db=12.0, calibration_ms=300, noise_floor_max_db=-35.0, min_speech_ms=200,
+    end_silence_ms=1200, max_utterance_ms=30_000, no_speech_timeout_ms=8_000,
+    sample_rate=16_000, opus_bitrate=24_000)
+RECORDING_FORMAT = AudioFormat.WAV
+# extension, MIME type of an upload in each format
+AUDIO_FORMAT_FILES = {AudioFormat.WAV: ("wav", "audio/wav"),
+                      AudioFormat.OGG_OPUS: ("ogg", "audio/ogg"),
+                      AudioFormat.WEBM_OPUS: ("webm", "audio/webm")}
+# Content-Type of a downloaded answer -> file extension (unknown -> "bin"; playbin sniffs anyway)
+ANSWER_MIME_EXT = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav",
+                   "audio/wave": "wav", "audio/ogg": "ogg", "audio/opus": "ogg", "audio/webm": "webm",
+                   "audio/flac": "flac", "audio/x-flac": "flac", "audio/aac": "aac", "audio/mp4": "m4a"}
+
+EARCONS = EarconDesign(sample_rate=48_000, volume_dbfs=-18.0, attack_ms=8, second_harmonic=0.15,
+    tail_ms=30, sounds={
+        Earcon.GOT_IT:    EarconSpec(((660.0, 90), (880.0, 130))),               # rising
+        Earcon.GOODBYE:   EarconSpec(((880.0, 110), (660.0, 110), (494.0, 220))), # falling
+        Earcon.ATTENTION: EarconSpec(((880.0, 120), (0.0, 70), (880.0, 120))),    # two equal beeps
+        Earcon.ERROR:     EarconSpec(((440.0, 160), (330.0, 260))),               # low falling
+    })
+
+CONVERSATION = ConversationDesign(confirm_timeout_ms=60_000,
+                                  session_title_format="NC Voice %Y-%m-%d %H:%M")
+
+NETWORK = NetworkDesign(user_agent="NC Voice (Linux)", connect_timeout_s=10.0, read_timeout_s=30.0,
+    upload_read_timeout_s=120.0, poll_interval_s=2.0, generation_timeout_s=600.0,
+    login_poll_interval_s=2.0, login_timeout_s=1200.0, login_network_error_wait_s=10.0,
+    retry_total=3, retry_connect=3, retry_read=2, retry_status=2, retry_backoff_factor=0.5,
+    retry_status_forcelist=(502, 503, 504),
+    retry_methods=("GET", "HEAD", "PROPFIND", "DELETE", "OPTIONS", "SEARCH"),
+    server_check_max_age_s=600.0)
+
+RETENTION = RetentionDesign(retention_s=48 * 3600, cleanup_interval_s=30 * 60,
+                            upload_name_prefix="nc-voice-")
+
+WAKE_WORD = WakeWordDesign(grammar=("hey next cloud", "[unk]"), phrase=("hey", "next", "cloud"),
+    model_name="vosk-model-small-en-us-0.15",
+    model_url="https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+    model_sha256="30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
+    model_size_mb=40, vosk_version="0.3.45", sample_rate=16_000, chunk_ms=100, cooldown_ms=1500)
+
+HOTKEY_DEFAULT = "<Super><Alt>space"
+HOTKEY_ALTERNATIVE = "<Control><Super>space"
+HOTKEY_NAME = "NC Voice: start or stop conversation"
+HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice/"
+
+REQUIRED_PARTS = (ServerPart.SPEECH_TO_TEXT, ServerPart.CHAT_MODEL, ServerPart.TEXT_TO_SPEECH,
+                  ServerPart.CONTEXT_AGENT, ServerPart.CONTEXT_AGENT_AUDIO)
+
+STAGES = {
+    Stage.IDLE:       StageInfo("Ready", "Press the shortcut to start talking.", "io.github.funana777.NCVoice-symbolic", False),
+    Stage.STARTING:   StageInfo("Starting", "Connecting to your Nextcloud…", "network-transmit-receive-symbolic", False),
+    Stage.LISTENING:  StageInfo("Listening", "Speak now. Press Esc to stop.", "audio-input-microphone-symbolic", True),
+    Stage.THINKING:   StageInfo("Thinking", "Got it. The Assistant is working on it.", "content-loading-symbolic", False),
+    Stage.SPEAKING:   StageInfo("Speaking", "Press Esc to stop.", "audio-speakers-symbolic", False),
+    Stage.CONFIRMING: StageInfo("Confirm", "Press Enter to confirm or Esc to cancel.", "dialog-question-symbolic", False),
+    Stage.ERROR:      StageInfo("Stopped", "", "dialog-error-symbolic", False),
+}
+# (icon name, SNI Status, tooltip)
+TRAY = {
+    TrayState.IDLE:      ("io.github.funana777.NCVoice-symbolic", "Active", "NC Voice"),
+    TrayState.WAKE_WORD: ("io.github.funana777.NCVoice-wakeword-symbolic", "Active", "NC Voice – listening for “Hey Nextcloud” (on this device)"),
+    TrayState.MIC_ON:    ("io.github.funana777.NCVoice-listening-symbolic", "NeedsAttention", "NC Voice – microphone on"),
+    TrayState.BUSY:      ("io.github.funana777.NCVoice-symbolic", "Active", "NC Voice – conversation running"),
+}
+
+MISSING_PART_MESSAGES = {
+    ServerPart.SPEECH_TO_TEXT: "Speech to text is not set up on your server.",
+    ServerPart.CHAT_MODEL: "The chat model is not set up on your server.",
+    ServerPart.TEXT_TO_SPEECH: "Text to speech is not set up on your server.",
+    ServerPart.CONTEXT_AGENT: "Context Agent is not set up on your server.",
+    ServerPart.CONTEXT_AGENT_AUDIO: "Your Nextcloud server is too old for voice chat.",
+}
+ERROR_MESSAGES = {
+    ErrorKind.NOT_LOGGED_IN: "Log in to your Nextcloud first.",
+    ErrorKind.AUTH: "Your login is no longer valid. Please log in again.",
+    ErrorKind.TLS: "The certificate of your server is not trusted.",
+    ErrorKind.NETWORK: "Cannot reach your Nextcloud server.",
+    ErrorKind.TIMEOUT: "The Assistant did not answer.",
+    ErrorKind.SERVER: "Your Nextcloud server reported an error.",
+    ErrorKind.SERVER_BUSY: "The Assistant is still busy with an earlier request.",
+    ErrorKind.TASK_FAILED: "The Assistant could not answer.",
+    ErrorKind.MISSING_PARTS: "Your server is not ready for voice chat.",
+    ErrorKind.ASSISTANT_DISABLED: "The Assistant is turned off for your account on your server.",
+    ErrorKind.ASSISTANT_NOT_INSTALLED: "The Assistant app is not installed on your server.",
+    ErrorKind.MIC_UNAVAILABLE: "Microphone not available.",
+    ErrorKind.KEYRING: "Could not save to the keyring.",
+    ErrorKind.PROTOCOL: "Unexpected answer from your server.",
+    ErrorKind.LOGIN_EXPIRED: "The login took too long. Please try again.",
+    ErrorKind.INTERNAL: "Something went wrong.",
+}
+TEXT_EMPTY_ANSWER = "The Assistant gave no answer."
+TEXT_VOICE_MESSAGE = "(voice message)"          # shown when the transcript is unavailable
+CONFIRM_PROMPT = "The Assistant wants to: {actions}. Confirm?"   # actions joined with "; "
+CONFIRM_ACTION_FALLBACK = "do an action"         # if an action has an empty name
+```
+
+Functions (also in `config.py`):
+
+```python
+def user_config_dir() -> Path: """$XDG_CONFIG_HOME or ~/.config, + /nc-voice (not created)."""
+def user_state_dir() -> Path:  """$XDG_STATE_HOME or ~/.local/state, + /nc-voice."""
+def user_cache_dir() -> Path:  """$XDG_CACHE_HOME or ~/.cache, + /nc-voice."""
+def user_data_dir() -> Path:   """$XDG_DATA_HOME or ~/.local/share, + /nc-voice."""
+def settings_path() -> Path:   """user_config_dir()/settings.json"""
+def ledger_path() -> Path:     """user_state_dir()/ledger.json"""
+def recordings_dir() -> Path:  """user_cache_dir()/recordings  (created 0700 on first call)"""
+def answers_dir() -> Path:     """user_cache_dir()/answers     (created 0700 on first call)"""
+def models_dir() -> Path:      """user_data_dir()/models       (not created)"""
+def venv_dir() -> Path:        """user_data_dir()/venv  (the launcher and install-wakeword.sh use the same path)"""
+def data_dir() -> Path | None:
+    """Return $NC_VOICE_DATA_DIR if set and existing, else <repo>/data if
+    Path(__file__).parents[2]/'data' exists, else /usr/share/nc-voice if it exists, else None."""
+def session_title(now: float | None = None) -> str | None:
+    """time.strftime(CONVERSATION.session_title_format, localtime(now)), or None if the format is None."""
+def missing_parts_message(parts: tuple[ServerPart, ...]) -> str:
+    """Join MISSING_PART_MESSAGES of each part with a space, in REQUIRED_PARTS order."""
+def make_app_error(exc: BaseException) -> AppError:
+    """Map any exception to an AppError:
+    MissingPartsError -> kind MISSING_PARTS, message missing_parts_message(exc.missing), missing=exc.missing
+    TaskFailedError   -> message exc.user_message or ERROR_MESSAGES[TASK_FAILED]
+    other NCError     -> ERROR_MESSAGES[exc.kind], detail=exc.detail
+    anything else     -> INTERNAL, detail=repr(exc) (must not contain secrets)."""
+def user_agent() -> str: """NETWORK.user_agent (the version is NOT appended: the UA is the app password's name)."""
+```
+
+The "XDG" functions read environment variables (same rules as GLib), so
+`conftest.xdg_dirs` isolates tests and no gi is needed.
+
+### 4.2 `settings.py` (WP1)
+
+```python
+class SettingsStore:
+    def __init__(self, path: Path | None = None) -> None: """Default: config.settings_path()."""
+    def load(self) -> Settings:
+        """Read JSON. Missing or corrupt file -> Settings() (log a warning on corrupt input).
+        Unknown keys are ignored. JSON keys: server, loginName, userId, caFile, wakeWordEnabled."""
+    def save(self, settings: Settings) -> None:
+        """Atomic (tempfile in the same dir + os.replace), mode 0600, dir created 0700.
+        Asserts that no key named appPassword/app_password is ever written."""
+    def update(self, **changes: object) -> Settings:
+        """load(), dataclasses.replace(**changes), save(), return the new value. Thread-safe (lock)."""
+    def clear_account(self) -> Settings:
+        """Set server/login_name/user_id to None; keep ca_file and wake_word_enabled."""
+```
+
+### 4.3 `worker.py` (WP1)
+
+```python
+class Worker:  # implements types.TaskRunner
+    def __init__(self, max_workers: int = 4) -> None
+    def submit(self, fn: Callable[[], T], on_done: Callable[[T], None],
+               on_error: Callable[[BaseException], None]) -> None:
+        """Run fn in the pool; call on_done/on_error on the main loop via GLib.idle_add
+        (the idle callback returns False). Exceptions raised by callbacks are logged, never swallowed silently."""
+    def shutdown(self) -> None: """executor.shutdown(wait=False, cancel_futures=True)."""
+
+class GLibScheduler:  # implements types.Scheduler
+    def call_later(self, ms: int, fn: Callable[[], None]) -> int: """GLib.timeout_add; fires once."""
+    def cancel(self, handle: int) -> None: """GLib.source_remove if still pending; unknown handles are ignored."""
+    def call_every(self, seconds: int, fn: Callable[[], None]) -> int: """GLib.timeout_add_seconds, repeating."""
+
+def run_on_main(fn: Callable[..., None], *args: object) -> None:
+    """GLib.idle_add wrapper for one-shot callbacks from other threads."""
+```
+
+### 4.4 `conversation.py` (WP1): pure state machine
+
+No gi, no I/O, no clock. Implements section 5 exactly.
+
+```python
+class Conversation:
+    def __init__(self, design: ConversationDesign = config.CONVERSATION) -> None
+    @property
+    def state(self) -> ConvState
+    @property
+    def session_id(self) -> int | None
+    @property
+    def token(self) -> int: """Current operation token (starts at 0)."""
+    @property
+    def active(self) -> bool: """state != IDLE."""
+    def handle(self, event: Event) -> list[Effect]:
+        """Apply one event; return effects in the order they must run. Never raises
+        for valid events; ignores (returns []) events not expected in the current state
+        or carrying a stale token."""
+
+def confirmation_prompt(actions: Sequence[PendingAction]) -> str:
+    """config.CONFIRM_PROMPT.format(actions="; ".join(a.name.strip() or CONFIRM_ACTION_FALLBACK ...))"""
+```
+
+### 4.5 `controller.py` (WP1): runs effects, owns temp files
+
+No Gtk. All collaborators are injected, so tests use `tests/fakes.py`.
+
+```python
+class Controller:
+    def __init__(self, *, audio: AudioBackend, runner: TaskRunner, scheduler: Scheduler,
+                 ledger: Ledger, backend: AssistantBackend | None = None,
+                 machine: Conversation | None = None,
+                 recordings_dir: Path | None = None, answers_dir: Path | None = None,
+                 network: NetworkDesign = config.NETWORK, recording_format: AudioFormat = config.RECORDING_FORMAT,
+                 clock: Callable[[], float] = time.time) -> None
+    def add_observer(self, observer: ConversationObserver) -> None
+    def set_backend(self, backend: AssistantBackend | None, *, server: str | None = None,
+                    user_id: str | None = None) -> None:
+        """Called after login/logout. Drops the cached ServerCheck. server/user_id are
+        stored in ledger entries. If a conversation is active and backend becomes None,
+        handle(Stop(StopSource.LOGOUT)) first."""
+    def handle(self, event: Event) -> None:
+        """MAIN THREAD. Queue the event; if not already dispatching, loop: pop, run
+        machine.handle(), execute the effects in order. Re-entrant calls (e.g. a synchronous
+        mic error inside start_recording) are queued, not nested."""
+    @property
+    def state(self) -> ConvState
+    @property
+    def active(self) -> bool
+    def invalidate_server_check(self) -> None
+    def shutdown(self) -> None: """Stop(QUIT) if active, then audio.shutdown()."""
+```
+
+Effect execution (binding):
+
+| Effect | Controller action |
+|---|---|
+| `ConversationStarted(src)` | `observer.conversation_started(src)` for all (app.py pauses the wake word **synchronously** here and presents the window). |
+| `SetStage(s, sd)` | `observer.stage_changed(s, sd)`. |
+| `PrepareConversation(tok)` | `runner.submit(self._prepare, ok -> handle(PrepareDone(tok, sid)), err -> handle(PrepareFailed(tok, config.make_app_error(err))))`. `_prepare` (worker thread): backend is None -> raise `NotLoggedInError`. Reuse the cached `ServerCheck` if younger than `network.server_check_max_age_s` and `ok`; otherwise call `backend.check_server()` and cache it under a lock. If `not assistant_enabled`, raise `AssistantDisabledError`. If `missing`, raise `MissingPartsError(missing)`. Return `backend.create_session(config.session_title())`. |
+| `StartRecording(tok)` | `path = recordings_dir / f"{uuid4().hex}.{ext}"`; `audio.start_recording(path, lambda: handle(SpeechStarted(tok)), lambda r, p: handle(RecordingFinished(tok, r, p)))`. |
+| `CancelRecording()` | `audio.cancel_recording()`. |
+| `SubmitTurn(tok, sid, path)` | `self._cancel = threading.Event()`; `runner.submit(lambda: backend.run_voice_turn(sid, path, answers_dir, cancel, self._on_uploaded), ...)`. Both callbacks first `path.unlink(missing_ok=True)` (the recording is never kept locally), then `handle(TurnDone(tok, r))` / `handle(TurnFailed(tok, make_app_error(e)))`. `OperationCancelled` is delivered as `TurnFailed` too (the token is already stale, so it is ignored). |
+| `SubmitConfirmation(tok, sid, c)` | Same, with `backend.run_confirmation_turn(sid, c, answers_dir, cancel)`. |
+| `_on_uploaded(uf)` (worker thread) | `ledger.add(LedgerEntry(LedgerKind.INPUT, uf.file_id, uf.file_path, uf.uploaded_at, server, user_id))`. |
+| `PlayAnswer(tok, p)` | `audio.play_file(p, lambda r: (p.unlink(missing_ok=True), handle(PlaybackFinished(tok, r))))`. |
+| After `TurnDone` was handled | If `result.answer_audio_path` is set and the returned effects contain no `PlayAnswer` with that path (stale token, or the conversation was stopped), unlink it now. |
+| `StopPlayback()` | `audio.stop_playback()`. |
+| `CancelNetwork()` | `self._cancel.set()` if a job is running. |
+| `PlayEarcon(e)` | `audio.play_earcon(e)`. |
+| `ShowUserText` / `ShowAssistantText` / `ShowConfirmation` / `HideConfirmation` / `ShowError` | The matching observer method. |
+| `StartTimer(kind, ms, tok)` | `scheduler.call_later(ms, lambda: handle(TimerFired(kind, tok)))`; store the handle per kind. |
+| `CancelTimer(kind)` | `scheduler.cancel(handle)`. |
+| `ConversationEnded(reason, err)` | Cancel all timers. Delete files in `recordings_dir` and `answers_dir` that no running operation uses. Then `observer.conversation_ended(reason, err)` (app.py resumes the wake word). If `err.kind == AUTH`, call `invalidate_server_check()`. |
+
+At construction, the controller deletes every leftover file in `recordings_dir` and
+`answers_dir` (a crash may have left some).
+
+### 4.6 `cleanup.py` (WP1): ledger and 48 h deletion
+
+```python
+class Ledger:
+    """JSON at config.ledger_path(): {"version": 1, "entries": [ {kind, fileId, filePath,
+    createdAt, server, userId}, ... ]}. Atomic writes, mode 0600, dir 0700. Thread-safe:
+    one threading.Lock around every read-modify-write; NO lock is held during network calls.
+    A corrupt file is renamed to ledger.json.corrupt-<ts> and treated as empty (log a warning)."""
+    def __init__(self, path: Path | None = None) -> None
+    def add(self, entry: LedgerEntry) -> None
+    def entries(self) -> list[LedgerEntry]
+    def remove(self, file_ids: Iterable[int], server: str, user_id: str) -> None
+    def update_path(self, file_id: int, server: str, user_id: str, new_path: str) -> None
+
+def run_cleanup(ledger: Ledger, store: FileStore, *, server: str, user_id: str,
+                now: float, retention: RetentionDesign = config.RETENTION,
+                scan_folder: bool = False) -> CleanupReport:
+    """BLOCKING (worker thread). Steps:
+    1. For each ledger entry with this server+user_id and createdAt <= now - retention_s:
+       store.delete_node_path(entry.file_path) -> DELETED/GONE.
+       On GONE: try store.find_node_path(entry.file_id) (the user may have moved it). If found,
+       delete it there (count it as deleted) and also ledger.update_path() before deleting.
+       Remove the entry on DELETED or GONE. NetworkError/ServerError: keep it (kept_for_retry).
+       AuthError: stop at once, set aborted_auth=True, return.
+       Entries of other accounts are left untouched.
+    2. If scan_folder: folder = store.assistant_folder_path(); for f in store.list_folder(folder):
+       delete if not f.is_dir and basename matches ORPHAN_RE and f.last_modified <= now - retention_s
+       (orphans_deleted). ORPHAN_RE = r"^\\d{4}-\\d{2}-\\d{2}_\\d{2}\\.\\d{2}\\.\\d{2} " +
+       re.escape(retention.upload_name_prefix) + r"[0-9a-f]{32}\\.(wav|ogg|webm)$"
+       (server naming: contract §2). Errors in this step are logged and ignored, except AuthError.
+    Re-reads the ledger before every write (entries added concurrently are not lost)."""
+
+class CleanupService:
+    def __init__(self, ledger: Ledger, runner: TaskRunner, scheduler: Scheduler,
+                 retention: RetentionDesign = config.RETENTION, clock: Callable[[], float] = time.time) -> None
+    def start(self, store: FileStore, server: str, user_id: str,
+              on_auth_error: Callable[[], None] | None = None) -> None:
+        """Run once now with scan_folder=True, then every retention.cleanup_interval_s with
+        scan_folder=False. Never runs two jobs at once (skip a tick while one is running)."""
+    def stop(self) -> None
+    def run_now(self) -> None
+```
+
+### 4.7 `api.py` (WP2): Nextcloud client
+
+No gi. Everything blocks. Implements `AssistantBackend` and `FileStore`.
+
+```python
+def normalise_server(url: str) -> str:
+    """Strip spaces; add 'https://' if there is no scheme; drop a trailing '/', '/index.php',
+    or '/index.php/login/v2...' suffix; keep a sub-path (e.g. https://host/nextcloud)."""
+
+def make_http_session(design: NetworkDesign = config.NETWORK) -> requests.Session:
+    """Session with User-Agent, HTTPAdapter(max_retries=urllib3 Retry(total, connect, read,
+    status, other=0, backoff_factor, status_forcelist, allowed_methods=retry_methods,
+    respect_retry_after_header=True, raise_on_status=False)) mounted for http:// and https://."""
+
+def request(session: requests.Session, method: str, url: str, *, verify: bool | str,
+            auth: tuple[str, str] | None = None, timeout: tuple[float, float] | None = None,
+            ocs: bool = True, **kw) -> requests.Response:
+    """The one place that performs HTTP. ALWAYS passes verify= explicitly (REQUESTS_CA_BUNDLE /
+    CURL_CA_BUNDLE would otherwise override Session.verify; bug found in account research).
+    Adds 'OCS-APIRequest: true' and 'Accept: application/json' when ocs=True.
+    Maps: requests.exceptions.SSLError -> TLSError; ConnectionError/Timeout -> NetworkError;
+    status 401 -> AuthError. Other statuses are returned to the caller."""
+
+class NCClient:  # AssistantBackend + FileStore
+    def __init__(self, creds: Credentials, *, ca_file: str | None = None,
+                 design: NetworkDesign = config.NETWORK) -> None:
+        """verify = ca_file or True. One requests.Session per thread (threading.local)."""
+    # --- core ---
+    def get_capabilities(self) -> dict: """GET /ocs/v2.php/cloud/capabilities?format=json -> ocs.data.capabilities"""
+    def get_task_type_ids(self) -> frozenset[str]: """GET /ocs/v2.php/taskprocessing/tasktypes -> keys of ocs.data.types"""
+    def check_server(self) -> ServerCheck:
+        """assistant_enabled = 'assistant' in caps and caps['assistant'].get('enabled') is not False
+        ('assistant' absent = app not installed/enabled; enabled=false = not enabled for this user's
+        groups, or switched off by admin/user, lib/Capabilities.php:66-76. The chat controllers do not
+        check that switch themselves (grep: no 'assistant_enabled' in lib/Controller/ except the
+        config setter), but v1 respects it as contract §7.1 says). missing = [p for p in
+        config.REQUIRED_PARTS if p.value not in ids]. Does not raise for missing parts."""
+    # --- chat (raw JSON responses, contract §0.2) ---
+    def create_session(self, title: str | None) -> int:
+        """PUT /ocs/v2.php/apps/assistant/chat/new_session json {"title": title} or {} -> session.id"""
+    def add_voice_message(self, session_id: int, file_id: int) -> int:
+        """PUT chat/new_message json {"sessionId", "role":"human", "content":"",
+        "attachments":[{"type":"Audio","file_id":file_id}], "firstHumanMessage": false}
+        (no timestamp: server clock, contract §3) -> message id"""
+    def add_confirmation_message(self, session_id: int) -> int:
+        """PUT chat/new_message json {"sessionId","role":"human","content":"","attachments":null,
+        "firstHumanMessage":false} -> message id (contract §5.2 step 1)"""
+    def generate(self, session_id: int, agency_confirm: int | None = None) -> int:
+        """GET chat/generate?sessionId=..[&agencyConfirm=1] -> taskId.
+        NEVER retried (no urllib3 Retry for this call, although it is a GET): it schedules a
+        task, so a retry after a lost answer gives session_already_thinking or a second
+        generation (contract §4.1). Use a separate session/adapter with max_retries=0.
+        400 session_already_thinking -> ServerBusyError; other 400/404/5xx -> ServerError(code=error)."""
+    def check_generation(self, task_id: int, session_id: int) -> ChatMessage | None:
+        """GET chat/check_generation. 417 -> None (keep waiting; any task_status). 200 -> ChatMessage
+        with pending_actions parsed from sessionAgencyPendingActions (null -> None, list -> tuple).
+        400 task_failed_or_canceled -> TaskFailedError(user_message=userFacingErrorMessage,
+        task_status=...). Other 400/404 -> ServerError(code=error)."""
+    def wait_for_generation(self, task_id: int, session_id: int, cancel: CancelToken) -> ChatMessage:
+        """Poll check_generation, then cancel.wait(poll_interval_s), until a message arrives.
+        OperationCancelled when cancel is set; GenerationTimeout after generation_timeout_s.
+        Network errors during polling: retry until the timeout (log at INFO)."""
+    def get_message(self, session_id: int, message_id: int) -> ChatMessage:
+        """GET chat/sessions/{sid}/messages/{mid} (contract §4.4)"""
+    def get_pending_actions(self, session_id: int) -> tuple[PendingAction, ...]:
+        """GET chat/check_session?sessionId=.. -> sessionAgencyPendingActions (null or [] -> ()).
+        The authoritative value after a turn: the check_generation 200 body can carry the
+        previous value (listener race, contract §4.3)."""
+    # --- api/v1 (OCS envelope) ---
+    def upload_input_file(self, data: bytes, filename: str, mime: str) -> UploadedFile:
+        """POST api/v1/input-file multipart: files={'data': (filename, data, mime)},
+        data={'filename': filename}; timeout (connect, upload_read_timeout_s); never retried.
+        -> ocs.data.fileId / filePath. 400 -> ServerError(detail=ocs.data)."""
+    def download_output_file(self, task_id: int, file_id: int) -> tuple[bytes, str]:
+        """GET api/v1/task/{task_id}/output-file/{file_id}/download -> (bytes, content-type
+        without parameters, lower-case). 404 -> ServerError."""
+    def assistant_folder_path(self) -> str: """GET api/v1/assistant-folder-path -> ocs.data.path"""
+    # --- composite turns (AssistantBackend) ---
+    def run_voice_turn(self, session_id, audio_path, answer_dir, cancel, on_uploaded) -> TurnResult
+    def run_confirmation_turn(self, session_id, confirm, answer_dir, cancel) -> TurnResult
+    # --- WebDAV (FileStore) ---
+    def dav_url(self, file_path: str) -> str:
+        """'/<uid>/files/a b/c&d.wav' -> '{server}/remote.php/dav/files/<quote(uid)>/a%20b/c%26d.wav'
+        (every segment quote(seg, safe='')). ProtocolError if the prefix is not '/<self.user_id>/files/'."""
+    def delete_node_path(self, file_path: str) -> DeleteOutcome: """DELETE; 200/204 DELETED, 404 GONE."""
+    def find_node_path(self, file_id: int) -> str | None:
+        """SEARCH {server}/remote.php/dav/ basicsearch where d:eq oc:fileid (scope /files/<uid>, depth infinity)."""
+    def list_folder(self, folder_path: str) -> list[RemoteFile]:
+        """PROPFIND Depth: 1 with d:getlastmodified, d:resourcetype, oc:fileid; hrefs URL-decoded and
+        converted back to node paths; the folder itself is excluded."""
+```
+
+`run_voice_turn` (binding order; check `cancel` before each numbered step and raise
+`OperationCancelled`):
+
+1. `data = audio_path.read_bytes()`; `ext, mime = config.AUDIO_FORMAT_FILES[fmt]`, where
+   `fmt` comes from the file suffix. `filename = f"{RETENTION.upload_name_prefix}{uuid4().hex}.{ext}"`.
+   Call `upload_input_file`, then **immediately** `on_uploaded(uploaded)`.
+2. `H = add_voice_message(S, uploaded.file_id)`.
+3. `T = generate(S)`.
+4. `M = wait_for_generation(T, S, cancel)`.
+5. Transcript: `get_message(S, H).content.strip() or None`. Any `NCError` except
+   `AuthError` gives `None`, with a warning in the log.
+6. Audio: take the first attachment with `type == "Audio"`.
+   `task = a.ocp_task_id or M.ocp_task_id`, then `download_output_file(task, a.file_id)`.
+   Write the bytes to `answer_dir / f"{uuid4().hex}.{config.ANSWER_MIME_EXT.get(ct, 'bin')}"`
+   (opened with `os.open(..., O_CREAT|O_EXCL|O_WRONLY, 0o600)`). A failed download is
+   non-fatal (`None`, logged), except `AuthError`.
+7. Pending actions: `actions = get_pending_actions(S)` (after step 5, so the listener has
+   finished saving the session; contract §4.3). Do **not** use `M.pending_actions`. Any
+   `NCError` except `AuthError` falls back to `M.pending_actions or ()`, with a warning.
+8. Return `TurnResult(T, H, M.id, transcript, M.content.strip(), path, ct, actions)`.
+
+`run_confirmation_turn`: `H = add_confirmation_message(S)`, then
+`T = generate(S, agency_confirm=1 if confirm else 0)`, then steps 4, 6 and 7. The
+transcript is `None`. In the attachment, `ocp_task_id` is the TTS task id (contract §5.2),
+which is why step 6 prefers `a.ocp_task_id`. A text-only answer is normal here, because
+the multimodal agent has no TTS step (contract §5.2).
+
+Parsing rules: chat routes return **raw JSON**, `api/v1` routes return the **OCS envelope**
+(contract §0.2). `sources` is a string; ignore it. Attachments use `file_id` on the wire
+(contract §3). Non-JSON or missing keys raise `ProtocolError`.
+
+### 4.8 `account.py` (WP2): login, keyring, logout
+
+```python
+def login_start(server: str, *, verify: bool | str = True) -> LoginStart:
+    """POST {normalise_server(server)}/index.php/login/v2, anonymous, UA = config.user_agent()
+    (= the app password name shown in Settings → Security). 200 -> poll.token, poll.endpoint, login."""
+def login_poll(start: LoginStart, cancel: CancelToken, *, verify: bool | str = True,
+               design: NetworkDesign = config.NETWORK) -> LoginResult:
+    """POST start.poll_endpoint form token=<poll_token> every login_poll_interval_s.
+    404 -> keep polling. 200 -> LoginResult (returned only once by the server). Network error ->
+    cancel.wait(login_network_error_wait_s), keep polling. LoginExpiredError after login_timeout_s;
+    LoginCancelledError when cancel is set (react within 1 s)."""
+def fetch_user_id(server: str, login_name: str, app_password: str, *, verify: bool | str = True) -> str:
+    """GET {server}/ocs/v2.php/cloud/user?format=json (OCS headers, Basic auth) -> ocs.data.id."""
+def revoke_app_password(creds: Credentials, *, verify: bool | str = True) -> bool:
+    """DELETE {server}/ocs/v2.php/core/apppassword. 200 -> True; 401/403/network errors -> False
+    (logged). Never raises."""
+
+class Keyring:
+    """libsecret, schema config.KEYRING_SCHEMA, attributes {"server": server, "loginName": login}.
+    MAIN THREAD, async API only. Never falls back to plain text."""
+    def store(self, server: str, login_name: str, app_password: str,
+              on_done: Callable[[AppError | None], None]) -> None
+    def lookup(self, server: str, login_name: str,
+               on_done: Callable[[str | None, AppError | None], None]) -> None
+    def clear(self, server: str, login_name: str, on_done: Callable[[AppError | None], None]) -> None
+
+class LoginHandle:
+    def cancel(self) -> None
+
+class AccountManager:
+    """MAIN THREAD API; network goes through the injected TaskRunner."""
+    def __init__(self, settings: SettingsStore, keyring: Keyring, runner: TaskRunner) -> None
+    def load(self, on_done: Callable[[Credentials | None, AppError | None], None]) -> None:
+        """settings.has_account? keyring.lookup -> Credentials, or (None, None) if there is no entry.
+        A keyring error gives (None, AppError(KEYRING))."""
+    def begin_login(self, server_url: str, on_open_url: Callable[[str], None],
+                    on_done: Callable[[Credentials | None, AppError | None], None]) -> LoginHandle:
+        """worker: login_start -> main: on_open_url(login_url) -> worker: login_poll, fetch_user_id
+        -> main: keyring.store -> settings.update(server, login_name, user_id) -> on_done(creds, None).
+        Uses Settings.ca_file for verify. Cancel -> on_done(None, None)."""
+    def logout(self, creds: Credentials, on_done: Callable[[], None]) -> None:
+        """worker: revoke_app_password (best effort) -> main: keyring.clear (errors logged) ->
+        settings.clear_account() -> on_done(). Always ends logged out (Login Flow docs: still remove
+        the account on non-200)."""
+    def verify(self) -> bool | str: """settings.ca_file or True"""
+```
+
+### 4.9 `audio.py` (WP3): recorder, VAD, player, earcons
+
+Based on the audio research module `ncv_audio.py`, which passed all tests. Module level:
+`gi.require_version("Gst","1.0")`, then `Gst.init(None)` (idempotent).
+
+```python
+class LevelVad:
+    """Pure VAD (no Gst use). Rules: audio research §2 (calibration lock; adaptive onset
+    max(start_db, floor+margin) and keep max(keep_db, floor+margin/2); -inf -> -120)."""
+    def __init__(self, design: VoiceDesign = config.VOICE) -> None
+    def feed(self, t_ms: float, rms_db: float) -> VadEvent | None
+    noise_floor: float | None
+    def onset_threshold(self) -> float
+    def keep_threshold(self) -> float
+
+def mic_source_description() -> str:
+    """pulsesrc client-name="NC Voice" stream-properties="props,media.role=(string)phone,
+    application.name=(string)\\"NC Voice\\"" if pulsesrc exists, else "autoaudiosrc"."""
+
+ENCODER_FRAGMENTS: dict[AudioFormat, str]  # WAV: "wavenc"; OGG_OPUS: "opusenc bitrate={br} audio-type=voice ! oggmux"; WEBM_OPUS: "... ! webmmux"
+
+class Recorder:
+    """One utterance = one pipeline: {src} ! queue ! audioconvert ! audioresample !
+    audio/x-raw,format=S16LE,rate={rate},channels=1 ! level interval=.. post-messages=true !
+    {encoder} ! filesink location=..  The VAD uses running-time+duration of level messages.
+    A terminal VAD event -> send EOS -> on the EOS message: remove_signal_watch, set_state(NULL)
+    (mic released), drop the pipeline, then on_done. Forced close after 2 s without EOS."""
+    def __init__(self, path: Path, *, fmt: AudioFormat = config.RECORDING_FORMAT,
+                 design: VoiceDesign = config.VOICE, source_desc: str | None = None,
+                 on_speech_started: Callable[[], None] | None = None,
+                 on_done: Callable[[RecordResult, Path | None], None] | None = None) -> None
+    def start(self) -> None:   """set_state failure -> on_done(ERROR, None) synchronously."""
+    def stop(self) -> None:    """-> on_done(CANCELLED, None) once the mic is closed; the file is deleted."""
+    @property
+    def active(self) -> bool
+
+class Player:
+    """playbin uri=file://..., flags=0x2 (audio only); audio_sink default autoaudiosink."""
+    def __init__(self, path: Path, on_done: Callable[[PlaybackResult], None],
+                 audio_sink: "Gst.Element | None" = None) -> None
+    def play(self) -> None
+    def stop(self) -> None   # -> on_done(STOPPED) synchronously
+
+def synth_earcon(spec: EarconSpec, design: EarconDesign = config.EARCONS) -> bytes:
+    """S16LE mono PCM at design.sample_rate: per note sine + second_harmonic*2nd harmonic,
+    attack_ms linear attack, exp(-4 t/n) decay, peak volume_dbfs; frequency 0 -> silence;
+    tail_ms silence at the end."""
+
+class GstAudioBackend:  # implements types.AudioBackend
+    def __init__(self, *, voice: VoiceDesign = config.VOICE, fmt: AudioFormat = config.RECORDING_FORMAT,
+                 earcons: EarconDesign = config.EARCONS, mic_source_desc: str | None = None,
+                 audio_sink_factory: Callable[[], "Gst.Element"] | None = None,
+                 earcon_sink_desc: str = "autoaudiosink") -> None
+```
+
+Contract of `GstAudioBackend` (tests check it):
+
+- Only one recorder or one player exists at a time. `start_recording` while recording
+  raises `RuntimeError`.
+- VAD to `RecordResult`: SPEECH_ENDED → SPEECH_ENDED with the path; MAX_LENGTH →
+  MAX_LENGTH with the path; NO_SPEECH → NO_SPEECH with `None` (the file is deleted);
+  pipeline error → ERROR with `None`; `cancel_recording` → CANCELLED with `None`.
+- `on_done` fires exactly once per start, on the main thread, after the mic has reached
+  state NULL.
+- Earcons use `appsrc ... ! audioconvert ! audioresample ! {earcon_sink_desc}` with a single
+  `emit("push-buffer")` and then `emit("end-of-stream")`. A reference to each earcon
+  pipeline is kept until EOS or ERROR. Synthesised PCM is cached per `Earcon`.
+- `audio_sink_factory` / `mic_source_desc` / `earcon_sink_desc` let tests use
+  `audiotestsrc`, `fakesink sync=true`, `filesink`.
+
+### 4.10 `wakeword.py` (WP3): optional, on-device "Hey Nextcloud"
+
+`vosk` is imported **only inside functions** (`importlib.import_module("vosk")`). The rest
+of the app must work without vosk installed. Nothing leaves the device and no audio is
+written to disk.
+
+```python
+def vosk_available() -> bool: """importlib.util.find_spec('vosk') is not None"""
+def model_path(design: WakeWordDesign = config.WAKE_WORD) -> Path: """config.models_dir()/design.model_name"""
+def model_installed(design: WakeWordDesign = config.WAKE_WORD) -> bool:
+    """model_path()/am/final.mdl and model_path()/conf/model.conf exist."""
+def phrase_detected(result_text: str, phrase: tuple[str, ...] = config.WAKE_WORD.phrase) -> bool:
+    """True iff result_text.split() contains phrase as a consecutive run.
+    'hey next cloud' True; '[unk] hey next cloud' True; 'next cloud [unk]' False; 'hey next [unk]' False."""
+
+class ModelDownloader:
+    def __init__(self, runner: TaskRunner, design: WakeWordDesign = config.WAKE_WORD) -> None
+    def start(self, on_progress: Callable[[float], None], on_done: Callable[[AppError | None], None]) -> None:
+        """Worker: stream model_url (requests, verify=True, UA config.user_agent()) to
+        models_dir()/.download.zip; sha256 must equal model_sha256 (else delete it and report
+        AppError(PROTOCOL, 'Download damaged')). Extract to models_dir()/.extract-<uuid>/; reject members
+        that are absolute or contain '..'. Rename <extract>/<model_name> to model_path() atomically,
+        delete the temp files. on_progress(0..1) throttled to at most 10/s via GLib.idle_add."""
+    def cancel(self) -> None
+
+class WakeWordListener:
+    """Pipeline: {src} ! queue ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,
+    rate=16000,channels=1 ! appsink name=sink emit-signals=true sync=false max-buffers=50 drop=true.
+    new-sample (STREAMING THREAD): emit('pull-sample'), map, recognizer.AcceptWaveform(bytes); when it
+    returns True: text = json.loads(rec.Result())['text']; if phrase_detected(text): rec.Reset() and
+    GLib.idle_add(on_detected). Only FINAL results count (no partials)."""
+    def __init__(self, model: object, on_detected: Callable[[], None],
+                 on_error: Callable[[AppError], None], *, design: WakeWordDesign = config.WAKE_WORD,
+                 source_desc: str | None = None) -> None   # model = loaded vosk.Model
+    def start(self) -> None   # new KaldiRecognizer(model, rate, json.dumps(list(grammar))) per start
+    def stop(self) -> None    # set_state(NULL) synchronously: mic released before return
+    @property
+    def running(self) -> bool
+
+class WakeWordService:
+    """What app.py and preferences use. MAIN THREAD."""
+    def __init__(self, runner: TaskRunner, on_detected: Callable[[], None], *,
+                 design: WakeWordDesign = config.WAKE_WORD, source_desc: str | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None
+    status: WakeWordStatus                      # read-only property
+    def connect_status(self, cb: Callable[[WakeWordStatus], None]) -> None
+    def enable(self) -> WakeWordStatus:
+        """vosk missing -> NO_VOSK; model missing -> NO_MODEL (the caller asks for consent and then
+        calls download_model). Otherwise load vosk.Model in the runner (SetLogLevel(-1)), then
+        start the listener -> LISTENING. The model is cached for later resumes."""
+    def download_model(self, on_progress: Callable[[float], None],
+                       on_done: Callable[[AppError | None], None]) -> None  # status DOWNLOADING while running
+    def disable(self) -> None             # -> OFF, listener stopped
+    def pause(self) -> None               # LISTENING -> PAUSED, mic released synchronously. Also valid
+                                          # while the model is still loading: the listener must then
+                                          # NOT start when loading finishes (status PAUSED), so the mic
+                                          # is never opened during a conversation
+    def resume(self) -> None              # PAUSED -> LISTENING; detections ignored for cooldown_ms
+```
+
+Status display rule: whenever the status is LISTENING, the tray shows
+`TrayState.WAKE_WORD` and the window (when open) shows a pill "Listening for
+'Hey Nextcloud' (on this device)" (requirements: clear microphone indicator).
+
+### 4.11 `tray.py` (WP4)
+
+Port of the desktop research `tray.py` (pure Gio, SNI + dbusmenu, re-registers when the
+watcher reappears, no-op without a watcher).
+
+```python
+@dataclass(frozen=True)
+class TrayMenuItem:
+    id: int
+    label: str            # "" + separator=True for a separator
+    callback: Callable[[], None] | None
+    separator: bool = False
+
+class TrayIcon:
+    def __init__(self, connection: "Gio.DBusConnection", *, app_id: str = config.APP_ID,
+                 title: str = config.APP_NAME, icon_theme_path: str | None,
+                 items: list[TrayMenuItem], on_activate: Callable[[str | None], None]) -> None
+        # on_activate(xdg_activation_token or None): double click -> toggle conversation
+    def start(self) -> None
+    def stop(self) -> None
+    def set_state(self, state: TrayState) -> None   # uses config.TRAY: icon, Status, tooltip; emits New* signals
+    def set_item_label(self, item_id: int, label: str) -> None
+```
+
+Menu (ids fixed): 1 "Start conversation" / "Stop conversation" (toggle), 2 "Show window",
+3 separator, 4 "Settings", 5 "Quit".
+
+### 4.12 `hotkey.py` and `autostart.py` (WP4)
+
+Ports of the desktop research modules (tested there).
+
+```python
+# hotkey.py
+def available() -> bool
+def find_conflicts(binding: str) -> list[str]          # human-readable "schema key 'value'" strings
+def current() -> str | None                            # our installed binding, or None
+def install(command: str, binding: str = config.HOTKEY_DEFAULT) -> list[str]
+    # conflicts -> returns them and changes nothing; [] = installed (delay()/apply(), path config.HOTKEY_DCONF_PATH)
+def uninstall() -> None
+# autostart.py
+def is_enabled() -> bool
+def set_enabled(on: bool, launcher: str) -> None       # $XDG_CONFIG_HOME/autostart/<APP_ID>.desktop, Exec="<launcher>" --background
+```
+
+`command` and `launcher` are `app.launcher_command()`: `$NC_VOICE_LAUNCHER`, else
+`shutil.which("nc-voice")`, else `f"{sys.executable} -m nc_voice"` (the last form works only
+if nc_voice can be imported; Preferences warns in that case).
+
+### 4.13 `ui/login.py` (WP4)
+
+```python
+class LoginPage(Gtk.Box):
+    def __init__(self, account: AccountManager, on_logged_in: Callable[[Credentials], None],
+                 initial_server: str | None = None) -> None
+```
+
+The page has these steps:
+
+1. A server URL entry and a "Log in with browser" button (disabled while the entry is empty).
+2. While waiting: a spinner and the text "Continue in your browser…". The login URL is shown
+   as a selectable label with a **Copy** button. It is always visible, because
+   `Gtk.UriLauncher` failed in the test container and may fail elsewhere too. There is a
+   Cancel button.
+3. Errors are shown inline. For `TLS`, add: "Install your server's certificate on this
+   computer, or choose a certificate file in Settings." The browser opens with
+   `Gtk.UriLauncher.new(url).launch(self.get_root(), None, cb)`. If that fails, try
+   `Gio.AppInfo.launch_default_for_uri`; if that fails too, keep only the URL and Copy
+   button visible.
+
+### 4.14 `ui/window.py` (WP4)
+
+```python
+class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
+    def __init__(self, app: Adw.Application, *, account: AccountManager,
+                 on_logged_in: Callable[[Credentials], None],
+                 on_confirm: Callable[[bool], None],      # -> controller.handle(ConfirmChoice(..))
+                 on_start: Callable[[], None]) -> None    # -> controller.handle(Start(WINDOW))
+    def show_login(self, initial_server: str | None = None) -> None
+    def show_conversation(self) -> None
+    def set_wake_word_status(self, status: WakeWordStatus) -> None
+    # + all ConversationObserver methods
+```
+
+- Layout follows the desktop research `window_demo.py`: Adw.ToolbarView, HeaderBar with
+  Adw.WindowTitle (stage as subtitle), 380×520 default and 320×360 minimum. A large stage
+  icon, a title-2 label and a subtitle from `config.STAGES`. A microphone pill that is red
+  (`@error_bg_color`) while `StageInfo.mic_on`. A transcript ListBox of selectable, wrapping
+  bubbles (user right, assistant left) that auto-scrolls. A "Stop (Esc)" button and a
+  "Start" button (visible in IDLE/ERROR).
+- Window title: `f"NC Voice – {info.title}"`, plus `" (microphone on)"` while `mic_on`.
+- Stage changes are announced with `self.announce(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)`.
+- Confirmation bar (hidden by default): the prompt label, an action list (names), a
+  **Confirm** button (suggested-action, default widget) and a **Cancel** button. Cancel calls
+  `on_confirm(False)`.
+- Accelerators, set by app.py: `win.stop` = Escape, which runs `controller.handle(Stop(ESCAPE))`
+  in every state. `win.confirm` = Return / KP_Enter, enabled only while the confirmation bar
+  is visible.
+- Errors: an Adw.Banner with the message. For `AUTH` / `NOT_LOGGED_IN` its button is
+  "Log in", which calls `show_login()`. For `MISSING_PARTS` it shows
+  `config.missing_parts_message(...)` without a button.
+- `close-request`: if a conversation is active, run `Stop(WINDOW_CLOSE)`; hide the window;
+  return True (the app stays resident).
+- `conversation_started`: clear the transcript and show the conversation page.
+
+### 4.15 `ui/preferences.py` (WP4)
+
+```python
+@dataclass
+class PreferencesDeps:
+    settings: SettingsStore
+    account: AccountManager
+    wake_word: WakeWordService
+    get_credentials: Callable[[], Credentials | None]
+    on_logout: Callable[[], None]
+    on_ca_file_changed: Callable[[str | None], None]   # app rebuilds NCClient
+    launcher_command: str
+
+class PreferencesDialog(Adw.PreferencesDialog):   # Adw >= 1.5
+    def __init__(self, deps: PreferencesDeps) -> None
+```
+
+Groups:
+
+- **Account**: server, login name and user id, plus "Log out".
+- **Shortcut**: a row showing `hotkey.current()`. Buttons "Set up shortcut (Super+Alt+Space)"
+  and "Use Ctrl+Super+Space", which install only on click. Conflicts are shown in a
+  subtitle. There is a "Remove" button.
+- **Start at login**: a switch bound to `autostart`.
+- **Wake word**: a switch titled "Listen for 'Hey Nextcloud'".
+  - On enable, call `enable()`.
+  - If the result is `NO_VOSK`, turn the switch back off and show
+    "Install the optional wake-word support: run scripts/install-wakeword.sh, then restart NC Voice."
+  - If the result is `NO_MODEL`, show an Adw.AlertDialog: "Download the speech model
+    (about 40 MB) from alphacephei.com? It is used only on this device." with Download /
+    Cancel, then a progress row.
+  - Persist the switch with `settings.update(wake_word_enabled=...)`.
+- **Advanced**: "Certificate file…", a Gtk.FileDialog that stores `ca_file`, and a "Reset"
+  button.
+
+### 4.16 `app.py` and `__main__.py` (WP4)
+
+```python
+class NCVoiceApp(Adw.Application):
+    def __init__(self) -> None   # application_id=config.APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE
+def launcher_command() -> str
+def main(argv: list[str] | None = None) -> int
+```
+
+- Options: `add_main_option("toggle")`, `("background")`, `("version")`, `("debug")`.
+  `--version` prints `nc-voice 0.1.0` and exits 0 in `do_handle_local_options` (returns 0).
+- `do_startup`:
+  - Call `hold()`.
+  - Create the Worker, GLibScheduler, SettingsStore, Keyring, AccountManager, Ledger,
+    CleanupService, GstAudioBackend, Conversation and Controller (backend=None), the window,
+    and the TrayIcon on `self.get_dbus_connection()` with
+    `icon_theme_path = config.data_dir()/icons` if present.
+  - Add the same icon dir with `Gtk.IconTheme.get_for_display(...).add_search_path`.
+  - Create the WakeWordService (`on_detected = lambda: controller.handle(Start(StartSource.WAKE_WORD))`).
+  - Register the actions `app.toggle`, `app.show`, `app.preferences`, `app.quit`,
+    `win.stop`, `win.confirm` and the accelerators.
+  - Then call `account.load(...)`. On success: `NCClient(creds, ca_file=settings.ca_file)`,
+    then `controller.set_backend(client, server=, user_id=)` and
+    `cleanup.start(client, server, user_id, on_auth_error=...)`, and if
+    `settings.wake_word_enabled` also `wake_word.enable()`. If there is no account, the
+    window shows the login page.
+- `do_command_line`:
+  - `--toggle`: if logged in, call `controller.handle(Toggle(StartSource.HOTKEY))`, then
+    present the window if the conversation is now active. If not logged in, present the
+    window with the login page.
+  - `--background`: do nothing visible.
+  - No option: call `activate()`, which presents the window.
+  - GTK has already applied the remote activation token (desktop research: `gtkapplication.c:300-328`).
+- An app-level observer (subclass of ConversationObserver):
+  - `conversation_started`: `wake_word.pause()`, present the window, tray item 1 becomes
+    "Stop conversation".
+  - `stage_changed`: tray state LISTENING → MIC_ON, any other active stage → BUSY.
+  - `conversation_ended`: `wake_word.resume()` if enabled; tray state WAKE_WORD or IDLE;
+    item 1 becomes "Start conversation". On an `AUTH` error, `window.show_login(server)`.
+- On a cleanup `on_auth_error` or a conversation `AUTH` error the app does **not** log out
+  by itself. It asks the user to log in again, which replaces the keyring entry.
+- Logout: `controller.set_backend(None)`, `cleanup.stop()`, then
+  `account.logout(creds, ...)`, then `window.show_login()`.
+- Quit: `controller.shutdown()`, `wake_word.disable()` (without persisting), `tray.stop()`,
+  `worker.shutdown()`, `release()`, `quit()`.
+- `NC_VOICE_SMOKE=1` (test hook): after `activate`, present the window, log `SMOKE OK`
+  after 1 s, then quit with exit code 0.
+- `__main__.py`: `import sys; from .app import main; sys.exit(main(sys.argv))`.
+
+### 4.17 `data/` (WP4)
+
+Copy and adapt from `/tmp/claude-0/s/838875835575/scratchpad/wf1/desktop/data/`:
+
+- The `.desktop` file has `Exec=nc-voice`, `Icon=io.github.funana777.NCVoice`,
+  `StartupNotify=true`, `SingleMainWindow=true`, `Categories=Utility;AudioVideo;`, and an
+  `Actions=toggle;` entry that runs `nc-voice --toggle`. It must pass `desktop-file-validate`.
+- Add the new `...-wakeword-symbolic.svg` (an ear or waveform symbol, distinct from the
+  listening microphone).
+- No Nextcloud logo; "Nextcloud" appears only as descriptive text.
+- The autostart file is generated by `autostart.py`, so no template is shipped.
+
+---
+
+## 5. Conversation state machine (conversation.py)
+
+Notation: "tok+" means increment the token and use the new value in the effects that
+follow. "END(r)" is the sequence `[PlayEarcon(GOODBYE), SetStage(IDLE), ConversationEnded(r)]`.
+"FAIL(e)" is `[ShowError(e), PlayEarcon(ERROR), SetStage(ERROR), ConversationEnded(ERROR, e)]`.
+After END and FAIL the state is IDLE and `session_id` is None. Events with a stale token
+are ignored in every state; so are events not listed for a state.
+
+| State | Event | Guard | Effects (in order) | Next |
+|---|---|---|---|---|
+| IDLE | `Toggle(src)` / `Start(src)` | — | tok+; `ConversationStarted(src)`, `SetStage(STARTING)`, `PrepareConversation(tok)` | PREPARING |
+| IDLE | `Stop` | — | none | IDLE |
+| PREPARING | `PrepareDone(tok, sid)` | — | store sid; tok+; `SetStage(LISTENING)`, `StartRecording(tok)` | LISTENING |
+| PREPARING | `PrepareFailed(tok, e)` | — | FAIL(e) (missing parts: e.kind MISSING_PARTS, the message names the parts; nothing starts) | IDLE |
+| PREPARING | `Stop` / `Toggle` | — | tok+; `CancelNetwork()`, END(USER_STOP) | IDLE |
+| LISTENING | `SpeechStarted(tok)` | — | `SetStage(LISTENING, speech_detected=True)` | LISTENING |
+| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `PlayEarcon(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)` | THINKING |
+| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, None)` | — | same as the ERROR row (a contract violation must not leave the machine in LISTENING with the mic closed) | IDLE |
+| LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | — | tok+; END(NO_SPEECH): no speech at all ends the conversation with the goodbye earcon (first turn or later) | IDLE |
+| LISTENING | `RecordingFinished(tok, ERROR, _)` | — | tok+; FAIL(AppError(MIC_UNAVAILABLE, ERROR_MESSAGES[MIC_UNAVAILABLE])) | IDLE |
+| LISTENING | `RecordingFinished(tok, CANCELLED, _)` | — | tok+; END(USER_STOP) (should not happen with a current token; ending is safer than showing "Listening" with the mic closed) | IDLE |
+| LISTENING | `Stop` / `Toggle` | — | tok+; `CancelRecording()`, END(USER_STOP) | IDLE |
+| THINKING | `TurnDone(tok, r)` | — | If the turn was a **voice** turn (the machine remembers whether it emitted `SubmitTurn` or `SubmitConfirmation`): `ShowUserText(r.user_transcript or TEXT_VOICE_MESSAGE)`. For a confirmation turn, no user text. Then `ShowAssistantText(r.answer_text)` if non-empty, then the first matching row below | see below |
+| THINKING | ↳ | `r.answer_audio_path` set | tok+; remember `pending = r.pending_actions` (`confirm_after = bool(pending)`; row C later shows these actions); `SetStage(SPEAKING)`, `PlayAnswer(tok, path)` | SPEAKING |
+| THINKING | ↳ | no audio, `r.pending_actions` | enter CONFIRMING (row C) | CONFIRMING |
+| THINKING | ↳ | no audio, no actions, empty text | `ShowAssistantText(TEXT_EMPTY_ANSWER)`; tok+; `SetStage(LISTENING)`, `StartRecording(tok)` | LISTENING |
+| THINKING | ↳ | no audio, no actions, text | tok+; `SetStage(LISTENING)`, `StartRecording(tok)` (text-only answer, e.g. after a confirmation with the multimodal agent) | LISTENING |
+| THINKING | `TurnFailed(tok, e)` | — | tok+; FAIL(e) (server error: short text plus error earcon, then end) | IDLE |
+| THINKING | `Stop` / `Toggle` | — | tok+; `CancelNetwork()`, END(USER_STOP) | IDLE |
+| SPEAKING | `PlaybackFinished(tok, EOS or ERROR)` | `confirm_after` | enter CONFIRMING (row C) | CONFIRMING |
+| SPEAKING | `PlaybackFinished(tok, EOS or ERROR)` | not `confirm_after` | tok+; `SetStage(LISTENING)`, `StartRecording(tok)` (ERROR: the text is already shown, keep going) | LISTENING |
+| SPEAKING | `PlaybackFinished(tok, STOPPED)` | — | same as EOS (`StopPlayback` always comes with tok+, so a current-token STOPPED is unexpected; never stay in SPEAKING with nothing playing) | see EOS rows |
+| SPEAKING | `Stop` / `Toggle` | — | tok+; `StopPlayback()`, END(USER_STOP) | IDLE |
+| **C** (enter CONFIRMING) | — | — | tok+; `SetStage(CONFIRMING)`, `ShowConfirmation(confirmation_prompt(actions), actions)`, `PlayEarcon(ATTENTION)`, `StartTimer(CONFIRM_TIMEOUT, design.confirm_timeout_ms, tok)` | CONFIRMING |
+| CONFIRMING | `ConfirmChoice(True)` | — | `CancelTimer(CONFIRM_TIMEOUT)`, `HideConfirmation()`; tok+; `SetStage(THINKING)`, `SubmitConfirmation(tok, sid, True)` (remember: confirmation turn) | THINKING |
+| CONFIRMING | `ConfirmChoice(False)` | — | `CancelTimer`, `HideConfirmation()`; tok+; END(CONFIRM_CANCELLED). No request is sent (D6) | IDLE |
+| CONFIRMING | `Stop(ESCAPE)` / `Stop(*)` / `Toggle` | — | same as `ConfirmChoice(False)` but END(USER_STOP) | IDLE |
+| CONFIRMING | `TimerFired(CONFIRM_TIMEOUT, tok)` | — | `HideConfirmation()`; tok+; END(CONFIRM_TIMEOUT) | IDLE |
+| any ≠ IDLE | `Start(*)` | — | none (a wake word during a conversation is impossible anyway, because it is paused) | same |
+
+Invariants (tested):
+
+- The mic is open only in LISTENING. `StartRecording` is emitted only on entry to
+  LISTENING, and every way out of LISTENING passes through a `RecordingFinished` or a
+  `CancelRecording`. So the mic is never open during SPEAKING or CONFIRMING (lean version,
+  no voice interrupting).
+- Every conversation starts with `ConversationStarted` and ends with exactly one
+  `ConversationEnded`.
+- Esc, the hotkey and the tray all stop and end the conversation in every non-idle state.
+- "Missing server parts" never reaches LISTENING.
+
+---
+
+## 6. API call sequence and what the user sees
+
+Headers on every call: Basic auth `login_name:app_password`, `OCS-APIRequest: true`,
+`Accept: application/json`, `User-Agent: NC Voice (Linux)`. `B = {server}/ocs/v2.php`.
+
+**Once per app start, after login** (worker): the `CleanupService` first run, which is
+`PROPFIND` of the assistant folder plus `DELETE`s (contract §8.1).
+
+**Once per conversation, in PREPARING** (worker, `Controller._prepare`):
+
+1. `GET B/cloud/capabilities`: check `assistant.enabled` (contract §7.1). This and step 2
+   are skipped if the cached check is younger than 600 s and was OK.
+2. `GET B/taskprocessing/tasktypes`: all five `config.REQUIRED_PARTS` must be keys (§7.2, D3).
+   Otherwise `MissingPartsError`, the window names each missing part, and nothing starts.
+3. `PUT B/apps/assistant/chat/new_session {"title":"NC Voice 2026-12-24 10:15"}` gives
+   `session.id`. **One new session per conversation**; it is never reused.
+
+**Each voice turn** (`NCClient.run_voice_turn`, contract §10 steps 5–10):
+
+4. `POST B/apps/assistant/api/v1/input-file` multipart `data=<wav>`,
+   `filename=nc-voice-<32 hex>.wav` gives `fileId`, `filePath`. These go to the ledger at once.
+5. `PUT B/apps/assistant/chat/new_message` with the Audio attachment gives `H`.
+6. `GET B/apps/assistant/chat/generate?sessionId=S` gives `T`.
+7. `GET B/apps/assistant/chat/check_generation?taskId=T&sessionId=S` every 2 s. 417 means
+   wait; 200 gives the message `M`; 400 is an error (§4.2).
+8. `GET B/apps/assistant/chat/sessions/S/messages/H` gives the user's transcript (§4.4).
+9. `GET B/apps/assistant/api/v1/task/{A.ocp_task_id ?? M.ocp_task_id}/output-file/{A.file_id}/download`
+   gives the answer audio (§6).
+10. `GET B/apps/assistant/chat/check_session?sessionId=S` gives the pending actions
+    (`sessionAgencyPendingActions`; the copy in `M` can be stale, contract §4.3).
+
+**Confirmation turn** (Confirm button): `PUT new_message` (empty content, `attachments: null`),
+then `GET generate?sessionId=S&agencyConfirm=1`, then poll, then optionally download using
+the attachment's `ocp_task_id` (§5.2), then `check_session` for the pending actions.
+
+**What the window shows per turn:**
+
+| Moment | Window |
+|---|---|
+| Recording ends | `GOT_IT` earcon; stage **Thinking** (no "taking longer" message, ever) |
+| Turn done | The user's bubble with the transcript (or "(voice message)" if unavailable), then the assistant bubble with `M.content`. Both appear together, because the transcript is only written when the task finishes (`ChattyLLMTaskListener.php:208-214`). |
+| Audio available | stage **Speaking** while it plays |
+| Pending actions | stage **Confirm**: the prompt "The Assistant wants to: <names>. Confirm?", the action names, Confirm / Cancel, and the `ATTENTION` earcon |
+| Next turn | stage **Listening** |
+
+---
+
+## 7. Wake word flow
+
+1. The switch is off by default, and the mic is closed outside conversations.
+2. Switching it on calls `WakeWordService.enable()`, which returns NO_VOSK (explain the
+   install script), NO_MODEL (consent dialog, download, sha256 check, extract), or
+   LISTENING. The setting is persisted in settings.json.
+3. While LISTENING: a local pulsesrc → appsink → Vosk pipeline runs, the tray icon is
+   `WAKE_WORD`, and the window shows a pill. **Nothing is sent to the server.**
+4. On detection: `controller.handle(Start(StartSource.WAKE_WORD))`. `ConversationStarted`
+   pauses the listener synchronously (mic released) before `PrepareConversation`, so only
+   one capture stream is open at a time. From here on the flow is identical to the hotkey.
+5. On `ConversationEnded`: `resume()`, and detections are ignored for 1.5 s.
+6. On app start with `wake_word_enabled` true: `enable()` runs after login. If vosk or the
+   model has disappeared, the status shows NO_VOSK / NO_MODEL in Preferences and the app
+   keeps working.
+
+---
+
+## 8. Login and logout flow
+
+- First start: the window shows `LoginPage`. Then `AccountManager.begin_login` runs Login
+  Flow v2, opens the browser (or shows the URL with Copy), polls every 2 s for up to 20 min,
+  calls `cloud/user` for the uid, stores to the keyring (async), and writes settings.json
+  (no secret).
+- App start: `AccountManager.load` (keyring lookup, async). If there is no entry, show login.
+  A keyring error shows "Could not save to the keyring" and never falls back to plain text.
+- Self-signed servers: never disable verification. A TLS error shows a hint. The optional
+  `ca_file` setting becomes `verify=ca_file` everywhere (api, account, but not the model
+  download).
+- Logout: revoke the app password (best effort), clear the keyring and the account fields.
+  The ledger is kept: its entries hold server and user id, and are cleaned up if the same
+  account logs in again. The README states that recordings from the last 48 h of a
+  logged-out account stay on the server.
+
+---
+
+## 9. Retention (what v1 promises)
+
+- **Recordings (uploads):** a ledger entry is written right after each upload. A
+  48 h-old entry is deleted with WebDAV DELETE at start and every 30 min. A 404 counts as
+  gone, after first searching by file id in case the file was moved. Offline: retry later.
+  401: stop and ask to log in. The start-up folder scan also deletes our own uploads (strict
+  filename regex) that the ledger missed. The local recording file is deleted as soon as the
+  upload attempt ends.
+- **Spoken answers:** the local copy is deleted right after playback, or at once if never
+  played. On the server they cannot be deleted by v1 (D2).
+- Deleted files go to the server trash bin (D12).
+
+---
+
+## 10. Test plan
+
+Run all tests with `scripts/run-tests.sh`, which uses `dbus-run-session`, `xvfb-run` and
+pytest. Markers from `tests/conftest.py` skip tests whose resources are missing
+(`gtk`, `gst`, `dbus`, `keyring`, `vosk`, `espeak`). No test uses the network beyond
+localhost or touches real user dirs (`xdg_dirs` is autouse).
+
+### Shared fakes (`tests/fakes.py`, WP1; other packages may import them but not edit them)
+
+- `ImmediateRunner`: `submit` runs `fn` synchronously and then the callback.
+- `DeferredRunner`: queues jobs; `run_next()` / `run_all()`.
+- `FakeScheduler`: `call_later`/`cancel`/`call_every` with `advance(ms)`.
+- `FakeAudioBackend`: records calls. Test methods: `speech_started()`,
+  `finish_recording(result, path=None)` (creates a small file for SPEECH_ENDED),
+  `finish_playback(result)`, `fail_mic_synchronously=True`. Property `mic_open: bool`.
+- `FakeAssistantBackend`: a scripted `server_check`, an incrementing `session_id`, and
+  queues of `TurnResult | Exception` for voice and confirmation turns. Calls `on_uploaded`
+  with a fake `UploadedFile` and records calls.
+- `FakeFileStore`: a dict of node path to `(file_id, mtime)`, with modes that raise
+  `NetworkError` / `AuthError`.
+- `RecordingObserver(ConversationObserver)`: a list of `(method, args)`.
+- `make_turn_result(**overrides) -> TurnResult`.
+
+### Fake Nextcloud (`tests/fake_server.py`, WP2)
+
+`class FakeNextcloud` is a context manager. It runs a `ThreadingHTTPServer` on 127.0.0.1
+with a random port and serves exactly the endpoints in sections 4.7 and 4.8, with the
+response styles of contract §0.2.
+
+- Attributes: `url`, `login_name="alice@example.com"`, `user_id="alice"`, `app_password`.
+- Knobs: `task_types: set[str]` (default: all REQUIRED_PARTS), `assistant_enabled=True`,
+  `polls_before_done=2` (number of 417s), `turn_script: list[dict]` (per turn:
+  `transcript`, `answer`, `audio: bytes | None`, `audio_mime`, `pending_actions`,
+  `fail: dict | None`), `require_ocs_header=True` (412/401 without it),
+  `login_polls_before_ready=3`, `fail_next: dict[path_prefix, status]`, `tls: bool`,
+  `stale_pending_in_200=False` (when True, the check_generation 200 body carries the
+  session's *previous* pending actions, as in the server race of contract §4.3, while
+  `check_session` returns the new ones), `drop_generate_response=False` (schedules the
+  task, then closes the connection without answering: checks that `generate` is not retried).
+- State and inspection: `requests: list[(method, path, headers, body)]`, `files: dict[node_path, (file_id, bytes, mtime)]`
+  (uploads land in `/alice/files/Assistant/<Y-m-d_H.i.s> <filename>`), `sessions`, `messages`.
+- WebDAV: DELETE, PROPFIND Depth 1 and SEARCH by fileid on `files`.
+- `set_mtime(node_path, ts)` to age files for the cleanup tests.
+
+The fake must check request shapes as the server does: `attachments[0].type == "Audio"`
+with `file_id`; Basic auth; `OCS-APIRequest`.
+
+### Test files
+
+| File | Pkg | Covers |
+|---|---|---|
+| `tests/test_types.py` | WP1 | `Credentials`/`LoginStart`/`LoginResult` repr hides secrets; `ServerCheck.ok`; exception kinds; `Settings.has_account`. |
+| `tests/test_config.py` | WP1 | All names in 4.1 exist with the stated values. Every `Stage` has a `StageInfo`, every `Earcon` a spec, every `ErrorKind` a message, every `TrayState` an entry, every `ServerPart` a missing message. XDG functions honour env vars. `make_app_error` mapping (TaskFailed with and without a user message, MissingParts, unknown exception → INTERNAL without secrets). `session_title`. No gi import (`"gi" not in sys.modules` after a fresh-interpreter import of config, conversation, settings and cleanup; run as a subprocess). |
+| `tests/test_settings.py` | WP1 | Defaults when the file is missing or corrupt; round trip; mode 0600; atomic (no partial file on a simulated crash); refuses appPassword; `clear_account` keeps `wake_word_enabled`. |
+| `tests/test_worker.py` | WP1 | `submit` delivers the result and the exception on the main thread (GLib.MainLoop, `threading.current_thread()` check); GLibScheduler `call_later`/`cancel`/`call_every`. |
+| `tests/test_conversation.py` | WP1 | **One parametrised case per row of the section 5 table**, plus scenarios: three-turn happy path; no speech in the first turn → GOODBYE + END(NO_SPEECH); no speech in the third turn; Stop in each state (right cancel effect, then END); stale tokens ignored in each state; MAX_LENGTH submits; mic error → FAIL(MIC_UNAVAILABLE); missing parts never reach LISTENING; audio plus actions → SPEAKING then CONFIRMING; actions only → CONFIRMING; confirm → text-only answer → LISTENING; Cancel / Esc / timeout end without SubmitConfirmation; empty answer → TEXT_EMPTY_ANSWER; the invariants (mic only in LISTENING, exactly one ConversationEnded). |
+| `tests/test_controller.py` | WP1 | Executes effects against the fakes: observer order; synchronous mic error inside `start_recording` is queued, not nested; recording file deleted after submit success *and* failure; answer file deleted after playback, for a stale TurnDone, and for Stop during THINKING; ledger entry added when the upload succeeded but generate failed; server check cached for 600 s and re-checked after an AUTH error; `CancelNetwork` sets the job's event; leftover temp files deleted at construction; `set_backend(None)` while active → END(USER_STOP). |
+| `tests/test_cleanup.py` | WP1 | Ledger: add/entries/remove, 0600, corrupt file is renamed, concurrent `add` during `run_cleanup` is not lost. `run_cleanup`: older than 48 h deleted, younger kept, GONE removed, moved file found by id and deleted, NetworkError kept, AuthError aborts, other account's entries untouched; orphan scan deletes only matching names older than 48 h (cases: user file "notes.wav", our name but 47 h old, a folder, an `nc-voice-` name without a date prefix). `CleanupService`: first run with `scan_folder=True`, interval, no overlapping runs. |
+| `tests/fake_server.py` | WP2 | (helper, see above) |
+| `tests/test_api.py` | WP2 | `normalise_server` cases; headers on every request (OCS, Accept, UA, Basic); raw versus OCS parsing; `check_server` with all parts, each part missing alone, assistant disabled, capability absent; `create_session` title; upload multipart field names and filename pattern, and POST **not** retried on 503; exact `new_message` body for voice and confirmation; `generate` error mapping (session_already_thinking → ServerBusyError, pre_condition_not_met → ServerError.code); polling 417 (status 1, 2, 3) then 200; pending actions taken from `check_session` with `stale_pending_in_200=True` (actions-only turn and confirmation turn); `generate` sent exactly once with `drop_generate_response=True`; 400 task_failed → TaskFailedError with user_message; GenerationTimeout (tiny design values); cancel during polling returns within one interval; transcript fetch, and its failure is non-fatal; download prefers `attachment.ocp_task_id`; MIME → extension; download failure non-fatal; `on_uploaded` called before a later failure; 401 anywhere → AuthError; GET retried on 503; TLS with self-signed certificate (`openssl` generates the certificate in a tmp dir; skip if missing): refused with verify=True, accepted with ca_file, and `REQUESTS_CA_BUNDLE` in env does not override; `dav_url` encoding (Unicode, spaces, `&`, `#`); DELETE 204/404; PROPFIND and SEARCH parsing; caplog at DEBUG over a full turn and login contains no app password or poll token. |
+| `tests/test_account.py` | WP2 | `login_start` UA and parsing; polling 404×3 then 200; a second poll after 200 gives 404; expiry (tiny timeout); cancel within 1 s; uid differs from login name; `revoke_app_password` returns 200/401/down without raising; `AccountManager` with a `FakeKeyring` (defined in this test file): load without an entry → (None, None); login stores the keyring entry and settings (no password in the JSON); logout clears both even when revoke fails. |
+| `tests/test_keyring.py` | WP2 | marker `keyring`: real gnome-keyring async store/lookup/overwrite/clear; accounts kept apart; clear on empty → no error. |
+| `tests/test_vad.py` | WP3 | The `LevelVad` cases from audio research test A: start and end times, a 700 ms pause does not end, a 100 ms click is ignored, no_speech at 8 s, max_length at 30 s, noisy room (-34 dB floor) adapts, -inf handled, calibration lock. |
+| `tests/test_audio_pipelines.py` | WP3 | marker `gst`: `Recorder` with an `audiotestsrc`-based voice simulation gives SPEECH_ENDED and a valid 16 kHz mono WAV; NO_SPEECH gives `None` and the file is deleted; cancel gives CANCELLED; a failing source gives a synchronous ERROR; after every result the pipeline is None or NULL; `Player` EOS and stop with `fakesink sync=true`; `GstAudioBackend` honours the AudioBackend contract (exactly one on_done, MainThread, RuntimeError on a double start). |
+| `tests/test_earcons.py` | WP3 | `synth_earcon` length = sum of notes + tail, peak ≈ -18 dBFS ±1 dB, a 0 Hz note is silent; each earcon plays to `fakesink` and reaches EOS (marker `gst`). |
+| `tests/test_wakeword.py` | WP3 | `phrase_detected` table (including the vt.py outputs above); `model_installed`; `ModelDownloader` against a local HTTP server: sha mismatch rejected, zip-slip rejected, success extracts atomically; `WakeWordService.enable` → NO_VOSK when import fails (monkeypatch `find_spec`), NO_MODEL without the model. Markers `vosk` + `espeak` + `gst`: espeak-ng synthesises "hey next cloud" → WAV → `source_desc` = `filesrc location=... ! wavparse` → detected; "next cloud" and "hey next" → not detected; pause releases the pipeline (NULL). |
+| `tests/test_hotkey.py` | WP4 | `GSETTINGS_BACKEND=keyfile` plus `GSETTINGS_SCHEMA_DIR` with minimal schemas compiled from `tests/data/schemas/*.gschema.xml` (own minimal copies of the media-keys, custom-keybinding and wm.keybindings keys; skip if `glib-compile-schemas` is missing): conflict with Super+Space; default free; install is idempotent and keeps a user's `custom0`; uninstall restores; installing on a conflict changes nothing. |
+| `tests/test_autostart.py` | WP4 | enable and disable are idempotent; Exec quoting with a space and `$`; the file passes `Gio.DesktopAppInfo.new_from_filename`. |
+| `tests/test_tray.py` | WP4 | marker `dbus`: a fake StatusNotifierWatcher in-process registers the item; the dbusmenu layout has the 5 items; `Event clicked` runs the callback; `Activate` passes the token; `set_state(MIC_ON)` emits NewStatus NeedsAttention and a NewIcon; the watcher restarts → re-registered; no watcher → no error. |
+| `tests/test_window.py` | WP4 | marker `gtk`: the observer methods update the stage title, the window title "(microphone on)" and the transcript bubbles; the confirmation bar appears and disappears; `win.confirm` is disabled outside CONFIRMING; Escape is bound to `win.stop`; close-request hides and stops. |
+| `tests/test_smoke_app.py` | WP4 | markers `gtk` + `dbus`: `python -m nc_voice --version` prints 0.1.0; `NC_VOICE_SMOKE=1 python -m nc_voice` exits 0 within 15 s and logs `SMOKE OK` (no account, so the login page shows); importing `nc_voice.app` without vosk installed works. |
+| `tests/test_gst_smoke.py` | WP3 | marker `gst`: `audiotestsrc num-buffers=50 ! level ! wavenc ! filesink` and the earcon appsrc pipeline run to EOS on the main loop (a quick environment check). |
+| `tests/test_scripts.py` | WP5 | `bash -n` on all scripts; the launcher picks the venv python when present (fake venv dir with a stub `python`) and sets PYTHONPATH / NC_VOICE_LAUNCHER; `install.sh --dry-run` lists the target paths without writing outside a tmp HOME. |
+
+---
+
+## 11. File ownership (parallel work packages)
+
+Only the owner edits a file. Others read it and use its interface from this document. A
+change to an interface goes through the architect, who updates this file and `types.py`.
+
+| File | Owner |
+|---|---|
+| `docs/architecture.md`, `src/nc_voice/types.py`, `src/nc_voice/__init__.py`, `tests/conftest.py` | Architect (done) |
+| `src/nc_voice/config.py`, `settings.py`, `worker.py`, `conversation.py`, `controller.py`, `cleanup.py` | **WP1 core** |
+| `tests/fakes.py`, `tests/test_types.py`, `test_config.py`, `test_settings.py`, `test_worker.py`, `test_conversation.py`, `test_controller.py`, `test_cleanup.py` | **WP1 core** |
+| `src/nc_voice/api.py`, `account.py` | **WP2 network** |
+| `tests/fake_server.py`, `test_api.py`, `test_account.py`, `test_keyring.py` | **WP2 network** |
+| `src/nc_voice/audio.py`, `wakeword.py` | **WP3 audio** |
+| `tests/test_vad.py`, `test_audio_pipelines.py`, `test_earcons.py`, `test_wakeword.py`, `test_gst_smoke.py` | **WP3 audio** |
+| `src/nc_voice/app.py`, `__main__.py`, `tray.py`, `hotkey.py`, `autostart.py`, `ui/__init__.py`, `ui/window.py`, `ui/login.py`, `ui/preferences.py` | **WP4 desktop** |
+| `data/**` (desktop file, metainfo, 4 icons), `tests/data/**` | **WP4 desktop** |
+| `tests/test_hotkey.py`, `test_autostart.py`, `test_tray.py`, `test_window.py`, `test_smoke_app.py` | **WP4 desktop** |
+| `README.md`, `pyproject.toml`, `LICENSE`, `.gitignore`, `scripts/nc-voice`, `scripts/install.sh`, `scripts/install-wakeword.sh`, `scripts/run-tests.sh`, `tests/test_scripts.py` | **WP5 docs/packaging** |
+
+Notes for parallel work:
+
+- WP2, WP3 and WP4 import `nc_voice.config`. Until WP1 lands it, use the exact names and
+  values of section 4.1. A package may put a temporary local copy in its **tests**, never
+  in `src`.
+- WP4's `app.py` integrates everything. Build it against the interfaces in this document;
+  run the smoke test once WP1–WP3 have landed.
+- WP5's README must contain: the apt line, install and run steps, the hotkey setup, the
+  wake-word install (`scripts/install-wakeword.sh`, model download on consent), the
+  retention promise exactly as in section 9 (including D2 and D12), self-signed
+  certificate options, the logout behaviour, and the "Not in v1" list.
+- `LICENSE`: the verbatim GNU AGPL v3 text. gnu.org is not reachable from the build
+  container; fetch it from GitHub, for example
+  `https://raw.githubusercontent.com/spdx/license-list-data/main/text/AGPL-3.0-or-later.txt`
+  (reachability UNVERIFIED). Every source file starts with
+  `# SPDX-License-Identifier: AGPL-3.0-or-later`.
+
+---
+
+## 12. Open items and UNVERIFIED points
+
+1. **Product decision (D2):** the requirements promise 48 h deletion of spoken answers,
+   which v1 cannot do without a server change. Either change the requirements text to
+   "recordings after 48 h; spoken answers are removed by the server's task cleanup", or
+   accept a server change (an Assistant endpoint to delete a message's audio, or a
+   configurable task age).
+2. Whether STT providers accept Ogg/Opus (D1 keeps WAV). UNVERIFIED.
+3. `tasktypes` includes internal types on Nextcloud 35/36 releases (D3 was verified on
+   server master only).
+4. That the VAD levels (-38/-45 dBFS) suit real microphones. Tune on the user's Ubuntu
+   machine; the only change is in `config.VOICE`.
+5. gnome-shell grabbing `<Super><Alt>space` and gsd-media-keys passing
+   `XDG_ACTIVATION_TOKEN` (focus on Wayland); GNOME Settings tolerating our non-`customN`
+   dconf path. UNVERIFIED (desktop research). Fallback: the next free `customN`.
+6. Wake-word start focus: `present()` without an activation token may show "NC Voice is
+   ready" instead of focusing on Wayland, so Esc needs a click first. The hotkey and the
+   tray always work.
+7. The model URL's bytes match the pinned sha256 (computed from the build-machine copy).
+8. Trash-bin purge of deleted recordings (D12) as a possible v1.1 item.
+9. Context Agent behaviour for an audio message with `agencyConfirm=1` (contract §11.9);
+   v1 never does it.
+10. Real PipeWire behaviour of `media.role=phone` and whether two capture streams would
+    conflict (v1 avoids this by pausing the wake word first).
+
+---
+
+## 13. Final decisions (override anything above that disagrees)
+
+- **F1 (D2):** the app deletes its own recordings after 48 h. Spoken answers stay in the
+  server's app data until core task cleanup. README and Preferences say so plainly.
+- **F2 (replaces D12):** every WebDAV DELETE sends the header `X-NC-Skip-Trashbin: true`
+  (server master `apps/files_trashbin/lib/Storage.php:130-132`), so recordings are really
+  deleted, not moved to the trash bin. Servers without that header move them to the trash.
+- **F3:** an answer that arrives without audio (possible after a confirmation, or when the
+  server's text to speech fails) plays `Earcon.ATTENTION` with the text, before the app
+  listens again. The microphone opens only after that sound has finished.
+- **F4 (D6, focus):** confirming needs Enter or a click in v1. Documented in the README.
+- **F5:** Esc or the hotkey while speaking ends the whole conversation.
+- **F6:** a missing `assistant` capability raises `ErrorKind.ASSISTANT_NOT_INSTALLED`;
+  `enabled == false` raises `ASSISTANT_DISABLED`.
+- **F7:** logout pauses the wake word (microphone closed) without changing the saved
+  switch; login resumes it. The wake word never listens without an account.
+- **F8:** after Cancel or a timeout the pending action stays in that chat on the server
+  and can still be accepted in the web UI. Documented in the README.
+- **F9:** the microphone never opens while any earcon is still playing.
