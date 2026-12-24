@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=NC Voice
+GenericName=Voice Assistant
+Comment=Talk hands-free with your Nextcloud Assistant
+Exec=nc-voice
+Icon=io.github.funana777.NCVoice
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=voice;assistant;speech;talk;nextcloud;
+StartupNotify=true
+SingleMainWindow=true
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Start or Stop Conversation
+Exec=nc-voice --toggle

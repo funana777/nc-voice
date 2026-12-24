@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Start NC Voice from this checkout. All arguments go to the app,
+# for example: nc-voice --toggle
+set -euo pipefail
+
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+REPO="$(dirname -- "$(dirname -- "$SELF")")"
+
+export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
+export NC_VOICE_LAUNCHER="$SELF"
+export NC_VOICE_DATA_DIR="$REPO/data"
+
+# The virtual environment exists only after scripts/install-wakeword.sh.
+# Ubuntu 24.04 ships the GTK bindings for Python 3.12, so prefer that one over
+# whatever /usr/bin/python3 points to.
+PY="${XDG_DATA_HOME:-${HOME:?HOME is not set}/.local/share}/nc-voice/venv/bin/python"
+if [[ ! -x "$PY" ]]; then
+    PY=/usr/bin/python3.12
+fi
+if [[ ! -x "$PY" ]]; then
+    PY=/usr/bin/python3
+fi
+
+# -P: never import modules from the directory the command was started in.
+exec "$PY" -P -m nc_voice "$@"

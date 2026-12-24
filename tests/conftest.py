@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared pytest setup (owned by the architect; see docs/architecture.md 6).
 
 * Puts ``src/`` on sys.path so ``import nc_voice`` works without installing.

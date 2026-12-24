@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The conversation as a pure state machine: events in, effects out.
+
+No I/O, no clock, no gi. The transition table is docs/architecture.md section 5,
+with final decision F3: an answer without audio plays ATTENTION before listening.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Sequence
+
+from . import config
+from .types import (
+    AppError,
+    CancelNetwork,
+    CancelRecording,
+    CancelTimer,
+    ConfirmChoice,
+    ConversationDesign,
+    ConversationEnded,
+    ConversationStarted,
+    ConvState,
+    Earcon,
+    Effect,
+    EndReason,
+    ErrorKind,
+    Event,
+    HideConfirmation,
+    PendingAction,
+    PlayAnswer,
+    PlaybackFinished,
+    PlayEarcon,
+    PrepareConversation,
+    PrepareDone,
+    PrepareFailed,
+    RecordingFinished,
+    RecordResult,
+    SetStage,
+    ShowAssistantText,
+    ShowConfirmation,
+    ShowError,
+    ShowUserText,
+    SpeechStarted,
+    Stage,
+    Start,
+    StartRecording,
+    StartTimer,
+    Stop,
+    StopPlayback,
+    SubmitConfirmation,
+    SubmitTurn,
+    TimerFired,
+    TimerKind,
+    Toggle,
+    TurnDone,
+    TurnFailed,
+    TurnResult,
+)
+
+_TOKEN_EVENTS = (
+    PrepareDone, PrepareFailed, SpeechStarted, RecordingFinished,
+    TurnDone, TurnFailed, PlaybackFinished, TimerFired,
+)
+
+
+def confirmation_prompt(actions: Sequence[PendingAction]) -> str:
+    """The question shown before the Assistant runs ``actions``."""
+    names = (action.name.strip() or config.CONFIRM_ACTION_FALLBACK for action in actions)
+    return config.CONFIRM_PROMPT.format(actions="; ".join(names))
+
+
+class Conversation:
+    """One conversation at a time; returns to IDLE after each."""
+
+    def __init__(self, design: ConversationDesign = config.CONVERSATION) -> None:
+        self._design = design
+        self._state = ConvState.IDLE
+        self._token = 0
+        self._session_id: int | None = None
+        self._voice_turn = True  # False while a confirmation turn is running
+        self._pending: tuple[PendingAction, ...] = ()  # shown after the answer was spoken
+
+    @property
+    def state(self) -> ConvState:
+        return self._state
+
+    @property
+    def session_id(self) -> int | None:
+        return self._session_id
+
+    @property
+    def token(self) -> int:
+        """Current operation token (starts at 0)."""
+        return self._token
+
+    @property
+    def active(self) -> bool:
+        return self._state is not ConvState.IDLE
+
+    def handle(self, event: Event) -> list[Effect]:
+        """Apply one event and return the effects in the order they must run.
+
+        Events that the current state does not expect, and events with a stale
+        token, change nothing and return [].
+        """
+        if isinstance(event, _TOKEN_EVENTS) and event.token != self._token:
+            return []
+        if self._state is ConvState.IDLE:
+            return self._start(event) if isinstance(event, (Toggle, Start)) else []
+        if isinstance(event, (Stop, Toggle)):
+            return self._stop()
+        match self._state, event:
+            case ConvState.PREPARING, PrepareDone():
+                self._session_id = event.session_id
+                return self._listen()
+            case ConvState.PREPARING, PrepareFailed():
+                return self._fail(event.error)
+            case ConvState.LISTENING, SpeechStarted():
+                return [SetStage(Stage.LISTENING, speech_detected=True)]
+            case ConvState.LISTENING, RecordingFinished():
+                return self._recording_finished(event.result, event.path)
+            case ConvState.THINKING, TurnDone():
+                return self._turn_done(event.result)
+            case ConvState.THINKING, TurnFailed():
+                self._next_token()
+                return self._fail(event.error)
+            case ConvState.SPEAKING, PlaybackFinished():
+                return self._ask_confirmation(self._pending) if self._pending else self._listen()
+            case ConvState.CONFIRMING, ConfirmChoice():
+                return self._confirm_choice(event.confirm)
+            case ConvState.CONFIRMING, TimerFired(kind=TimerKind.CONFIRM_TIMEOUT):
+                self._next_token()
+                return [HideConfirmation(), *self._end(EndReason.CONFIRM_TIMEOUT)]
+        return []
+
+    # --- transitions -------------------------------------------------------
+
+    def _next_token(self) -> int:
+        self._token += 1
+        return self._token
+
+    def _reset(self) -> None:
+        self._state = ConvState.IDLE
+        self._session_id = None
+        self._pending = ()
+
+    def _end(self, reason: EndReason) -> list[Effect]:
+        self._reset()
+        return [PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
+
+    def _fail(self, error: AppError) -> list[Effect]:
+        self._reset()
+        return [
+            ShowError(error),
+            PlayEarcon(Earcon.ERROR),
+            SetStage(Stage.ERROR),
+            ConversationEnded(EndReason.ERROR, error),
+        ]
+
+    def _start(self, event: Toggle | Start) -> list[Effect]:
+        self._state = ConvState.PREPARING
+        return [
+            ConversationStarted(event.source),
+            SetStage(Stage.STARTING),
+            PrepareConversation(self._next_token()),
+        ]
+
+    def _stop(self) -> list[Effect]:
+        cancel: list[Effect] = {
+            ConvState.PREPARING: [CancelNetwork()],
+            ConvState.LISTENING: [CancelRecording()],
+            ConvState.THINKING: [CancelNetwork()],
+            ConvState.SPEAKING: [StopPlayback()],
+            ConvState.CONFIRMING: [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()],
+        }[self._state]
+        self._next_token()
+        return [*cancel, *self._end(EndReason.USER_STOP)]
+
+    def _listen(self) -> list[Effect]:
+        self._state = ConvState.LISTENING
+        self._pending = ()
+        return [SetStage(Stage.LISTENING), StartRecording(self._next_token())]
+
+    def _recording_finished(self, result: RecordResult, path: Path | None) -> list[Effect]:
+        token = self._next_token()
+        if result is RecordResult.NO_SPEECH:
+            return self._end(EndReason.NO_SPEECH)
+        if result is RecordResult.CANCELLED:
+            return self._end(EndReason.USER_STOP)
+        if result is RecordResult.ERROR or path is None:
+            kind = ErrorKind.MIC_UNAVAILABLE
+            return self._fail(AppError(kind, config.ERROR_MESSAGES[kind]))
+        assert self._session_id is not None
+        self._state = ConvState.THINKING
+        self._voice_turn = True
+        return [
+            PlayEarcon(Earcon.GOT_IT),
+            SetStage(Stage.THINKING),
+            SubmitTurn(token, self._session_id, path),
+        ]
+
+    def _turn_done(self, result: TurnResult) -> list[Effect]:
+        effects: list[Effect] = []
+        if self._voice_turn:
+            effects.append(ShowUserText(result.user_transcript or config.TEXT_VOICE_MESSAGE))
+        if result.answer_text:
+            effects.append(ShowAssistantText(result.answer_text))
+        if result.answer_audio_path is not None:
+            self._state = ConvState.SPEAKING
+            self._pending = tuple(result.pending_actions)
+            return [
+                *effects,
+                SetStage(Stage.SPEAKING),
+                PlayAnswer(self._next_token(), result.answer_audio_path),
+            ]
+        if result.pending_actions:
+            return [*effects, *self._ask_confirmation(tuple(result.pending_actions))]
+        if not result.answer_text:
+            effects.append(ShowAssistantText(config.TEXT_EMPTY_ANSWER))
+        # F3: nothing is spoken, so a sound says that there is an answer to read.
+        return [*effects, PlayEarcon(Earcon.ATTENTION), *self._listen()]
+
+    def _ask_confirmation(self, actions: tuple[PendingAction, ...]) -> list[Effect]:
+        self._state = ConvState.CONFIRMING
+        self._pending = ()
+        token = self._next_token()
+        return [
+            SetStage(Stage.CONFIRMING),
+            ShowConfirmation(confirmation_prompt(actions), actions),
+            PlayEarcon(Earcon.ATTENTION),
+            StartTimer(TimerKind.CONFIRM_TIMEOUT, self._design.confirm_timeout_ms, token),
+        ]
+
+    def _confirm_choice(self, confirm: bool) -> list[Effect]:
+        effects: list[Effect] = [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()]
+        token = self._next_token()
+        if not confirm:
+            return [*effects, *self._end(EndReason.CONFIRM_CANCELLED)]
+        assert self._session_id is not None
+        self._state = ConvState.THINKING
+        self._voice_turn = False
+        return [
+            *effects,
+            SetStage(Stage.THINKING),
+            SubmitConfirmation(token, self._session_id, True),
+        ]

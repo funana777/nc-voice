@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Global shortcut through GNOME's custom keyboard shortcuts (Wayland and X11).
+
+gnome-shell grabs the key and gnome-settings-daemon runs our command. The entry
+lives under its own path (``config.HOTKEY_DCONF_PATH``), so it can be found,
+updated and removed without ever touching a shortcut the user made.
+
+Nothing here runs unless the user clicks a button in Preferences.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gio, Gtk  # noqa: E402
+
+from . import config  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
+CUSTOM = MEDIA_KEYS + ".custom-keybinding"
+PATHS_KEY = "custom-keybindings"
+
+# Every installed schema below these prefixes is searched for conflicts: GNOME
+# itself, the Ubuntu extensions (dock, tiling) and IBus.
+_CONFLICT_PREFIXES = (
+    "org.gnome.desktop.wm.keybindings",
+    "org.gnome.mutter",
+    "org.gnome.shell",
+    "org.gnome.settings-daemon.plugins.media-keys",
+    "org.freedesktop.ibus.general.hotkey",
+)
+
+
+def available() -> bool:
+    """True if this desktop has GNOME's custom shortcuts."""
+    source = Gio.SettingsSchemaSource.get_default()
+    return bool(source and source.lookup(MEDIA_KEYS, True) and source.lookup(CUSTOM, True))
+
+
+def _normalise(accelerator: str) -> tuple[int, int] | None:
+    """(key, modifiers) so that different spellings of one shortcut compare equal."""
+    ok, key, modifiers = Gtk.accelerator_parse(accelerator)
+    if not ok or key == 0:
+        return None
+    return Gdk.keyval_to_lower(key), int(modifiers)
+
+
+def find_conflicts(binding: str) -> list[str]:
+    """Everything that already uses ``binding``, as "schema key 'value'" strings.
+
+    Our own entry is not a conflict. Raises ValueError for an invalid binding.
+    """
+    target = _normalise(binding)
+    if target is None:
+        raise ValueError(f"not a valid shortcut: {binding!r}")
+    source = Gio.SettingsSchemaSource.get_default()
+    if source is None:
+        return []
+    hits: list[str] = []
+    fixed_path_schemas, _relocatable = source.list_schemas(True)
+    for schema_id in sorted(fixed_path_schemas):
+        if not schema_id.startswith(_CONFLICT_PREFIXES):
+            continue
+        settings = Gio.Settings.new(schema_id)
+        for key in source.lookup(schema_id, True).list_keys():
+            value = settings.get_value(key)
+            if key == PATHS_KEY or value.get_type_string() not in ("s", "as"):
+                continue
+            unpacked = value.unpack()
+            for accelerator in [unpacked] if isinstance(unpacked, str) else unpacked:
+                if accelerator and _normalise(accelerator) == target:
+                    hits.append(f"{schema_id} {key} '{accelerator}'")
+    if available():
+        for path in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
+            if path == config.HOTKEY_DCONF_PATH:
+                continue
+            entry = Gio.Settings.new_with_path(CUSTOM, path)
+            accelerator = entry.get_string("binding")
+            if accelerator and _normalise(accelerator) == target:
+                name = entry.get_string("name") or path
+                hits.append(f"{CUSTOM} {name} '{accelerator}'")
+    return hits
+
+
+def current() -> str | None:
+    """The binding of our installed shortcut, or None."""
+    if not available():
+        return None
+    if config.HOTKEY_DCONF_PATH not in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
+        return None
+    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    return entry.get_string("binding") or None
+
+
+def install(command: str, binding: str = config.HOTKEY_DEFAULT) -> list[str]:
+    """Make ``binding`` run ``command`` (a shell-quoted command line).
+
+    Returns the conflicts and changes nothing if the binding is already in use;
+    an empty list means the shortcut is installed. Safe to call again.
+    """
+    conflicts = find_conflicts(binding)
+    if conflicts:
+        return conflicts
+    if not available():
+        raise RuntimeError("GNOME custom shortcuts are not available")
+    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    entry.delay()  # write the three keys in one go
+    entry.set_string("name", config.HOTKEY_NAME)
+    entry.set_string("command", command)
+    entry.set_string("binding", binding)
+    entry.apply()
+    media = Gio.Settings.new(MEDIA_KEYS)
+    paths = media.get_strv(PATHS_KEY)
+    if config.HOTKEY_DCONF_PATH not in paths:
+        media.set_strv(PATHS_KEY, [*paths, config.HOTKEY_DCONF_PATH])
+    Gio.Settings.sync()
+    log.info("shortcut installed: %s", binding)
+    return []
+
+
+def uninstall() -> None:
+    """Remove our shortcut and nothing else."""
+    if not available():
+        return
+    media = Gio.Settings.new(MEDIA_KEYS)
+    paths = media.get_strv(PATHS_KEY)
+    if config.HOTKEY_DCONF_PATH in paths:
+        media.set_strv(PATHS_KEY, [p for p in paths if p != config.HOTKEY_DCONF_PATH])
+    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    for key in ("name", "command", "binding"):
+        entry.reset(key)
+    Gio.Settings.sync()

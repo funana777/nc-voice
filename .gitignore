@@ -1,3 +1,22 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Build and packaging output
+*.egg-info/
+build/
+dist/
+
+# Local virtual environments (the wake-word venv lives in ~/.local/share/nc-voice)
+.venv/
+venv/
+
+# Test and editor leftovers
+.coverage
+htmlcov/
+*.swp
+.idea/
+.vscode/
+gschemas.compiled
+.mypy_cache/
+.ruff_cache/

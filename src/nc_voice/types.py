@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared types for NC Voice.
 
 Every work package codes against these definitions. Rules:
@@ -174,6 +175,7 @@ class WakeWordStatus(enum.Enum):
     NO_VOSK = "no_vosk"  # python module vosk not importable
     NO_MODEL = "no_model"  # model not downloaded yet
     DOWNLOADING = "downloading"
+    LOADING = "loading"  # switched on, the model is loading, microphone still off
     LISTENING = "listening"  # microphone on, on-device only
     PAUSED = "paused"  # during a conversation
     ERROR = "error"  # microphone or Vosk error
@@ -205,6 +207,9 @@ class VoiceDesign:
     end_silence_ms: int  # silence after speech that ends the utterance
     max_utterance_ms: int
     no_speech_timeout_ms: int  # nothing said -> conversation ends
+    steady_range_db: float  # levels that stay within this range are a steady sound
+    steady_noise_ms: int  # a sound that is steady for this long is noise, however loud
+    speech_above_noise_db: float  # a steady sound this far below the speech is background
     sample_rate: int  # recording rate (mono)
     opus_bitrate: int  # only for OGG_OPUS / WEBM_OPUS
 
@@ -250,6 +255,7 @@ class NetworkDesign:
     retry_backoff_factor: float
     retry_status_forcelist: tuple[int, ...]
     retry_methods: tuple[str, ...]  # POST/PUT are never retried
+    retry_after_max_s: float  # longest wait for a server's Retry-After (it cannot be cancelled)
     server_check_max_age_s: float  # re-check server parts after this
 
 
@@ -263,7 +269,11 @@ class RetentionDesign:
 @dataclass(frozen=True)
 class WakeWordDesign:
     grammar: tuple[str, ...]  # passed to KaldiRecognizer as JSON list
-    phrase: tuple[str, ...]  # tokens that must appear consecutively in a FINAL result
+    phrase: tuple[str, ...]  # tokens that must appear directly after each other
+    neighbour_words: tuple[str, ...]  # also known to the second look, so it can hear "not the phrase"
+    check_after_chunks: tuple[int, ...]  # second look when a partial result had the phrase this often
+    check_window_ms: int  # audio kept in memory for the second look
+    max_word_gap_ms: int  # a longer hole before the last word hides another word
     model_name: str
     model_url: str
     model_sha256: str
@@ -512,6 +522,12 @@ class MissingPartsError(NCError):
 
 class AssistantDisabledError(NCError):
     kind = ErrorKind.ASSISTANT_DISABLED
+
+
+class AssistantNotInstalledError(AssistantDisabledError):
+    """The server has no ``assistant`` capability (architecture.md F6)."""
+
+    kind = ErrorKind.ASSISTANT_NOT_INSTALLED
 
 
 class KeyringError(NCError):

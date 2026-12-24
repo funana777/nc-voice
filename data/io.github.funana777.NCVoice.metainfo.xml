@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.funana777.NCVoice</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>NC Voice</name>
+  <summary>Talk hands-free with your Nextcloud Assistant</summary>
+  <description>
+    <p>
+      Press a shortcut, speak, and hear the answer. NC Voice then listens again, so you can
+      keep talking without touching anything. Stay silent or press Esc to end.
+    </p>
+    <p>
+      It needs a Nextcloud server with the Assistant app, speech to text, a chat model,
+      text to speech and Context Agent.
+    </p>
+  </description>
+  <developer id="io.github.funana777">
+    <name>NC Voice contributors</name>
+  </developer>
+  <launchable type="desktop-id">io.github.funana777.NCVoice.desktop</launchable>
+  <url type="homepage">https://github.com/funana777/nc-voice</url>
+  <categories>
+    <category>Utility</category>
+    <category>AudioVideo</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>voice</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-24"/>
+  </releases>
+</component>

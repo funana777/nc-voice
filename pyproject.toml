@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# There is no "dependencies" list on purpose. GTK, GStreamer, libsecret and
+# requests come from Ubuntu packages (see README.md). Listing them here would
+# make pip try to build PyGObject from PyPI.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nc-voice"
+version = "0.1.0"
+description = "Hands-free voice conversations with Nextcloud Assistant on Linux (private project, not affiliated with Nextcloud GmbH)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0-or-later" }
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: GTK",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.optional-dependencies]
+wakeword = ["vosk==0.3.45"]
+
+[project.scripts]
+nc-voice = "nc_voice.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

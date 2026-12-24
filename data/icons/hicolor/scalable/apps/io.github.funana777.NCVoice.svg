@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#3c6eb4"/>
+  <path d="M36 40h56a8 8 0 0 1 8 8v28a8 8 0 0 1-8 8H58l-16 14V84h-6a8 8 0 0 1-8-8V48a8 8 0 0 1 8-8z" fill="#fff"/>
+  <g stroke="#3c6eb4" stroke-width="6" stroke-linecap="round">
+    <line x1="50" y1="56" x2="50" y2="68"/><line x1="60" y1="50" x2="60" y2="74"/>
+    <line x1="70" y1="54" x2="70" y2="70"/><line x1="80" y1="58" x2="80" y2="66"/>
+  </g>
+</svg>

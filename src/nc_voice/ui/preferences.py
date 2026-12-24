@@ -1,0 +1,346 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Settings dialog: account, shortcut, start at login, wake word, certificate."""
+
+from __future__ import annotations
+
+import logging
+import ssl
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+from .. import autostart, config, hotkey  # noqa: E402
+from ..account import AccountManager  # noqa: E402
+from ..settings import SettingsStore  # noqa: E402
+from ..types import AppError, Credentials, WakeWordStatus  # noqa: E402
+from ..wakeword import WakeWordService  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+_WAKE_WORD_TEXT = {
+    WakeWordStatus.OFF: "Off. The microphone is on only during a conversation.",
+    WakeWordStatus.NO_VOSK: (
+        "Install the optional wake-word support: run scripts/install-wakeword.sh, "
+        "then restart NC Voice."
+    ),
+    WakeWordStatus.NO_MODEL: "The speech model is not downloaded yet.",
+    WakeWordStatus.DOWNLOADING: "Downloading the speech model…",
+    WakeWordStatus.LOADING: "Starting…",  # the speech model is loading
+    WakeWordStatus.LISTENING: "The microphone is on. Speech is checked on this device only.",
+    WakeWordStatus.PAUSED: "Paused. The microphone is off.",
+    WakeWordStatus.ERROR: "The microphone or the speech model could not be opened.",
+}
+_RETENTION_TEXT = (
+    "NC Voice deletes your voice recordings from your Nextcloud after 48 hours, while it runs. "
+    "Spoken answers stay on your server until its own cleanup removes them, "
+    "after about 6 months."
+)
+
+
+@dataclass
+class PreferencesDeps:
+    """What the dialog needs from the app."""
+
+    settings: SettingsStore
+    account: AccountManager
+    wake_word: WakeWordService
+    get_credentials: Callable[[], Credentials | None]
+    on_logout: Callable[[], None]
+    on_ca_file_changed: Callable[[str | None], None]
+    launcher_command: str
+    enable_wake_word: Callable[[], WakeWordStatus]  # never listens without an account
+    on_shortcut_changed: Callable[[], None]
+
+
+def _accelerator_label(binding: str) -> str:
+    ok, key, modifiers = Gtk.accelerator_parse(binding)
+    return Gtk.accelerator_get_label(key, modifiers) if ok else binding
+
+
+class PreferencesDialog(Adw.PreferencesDialog):
+    """One instance per app; call ``refresh()`` before presenting it again."""
+
+    __gtype_name__ = "NCVoicePreferencesDialog"
+
+    def __init__(self, deps: PreferencesDeps) -> None:
+        super().__init__(title="Settings", content_width=420, content_height=560)
+        self._deps = deps
+        self._refreshing = False
+        self._downloading = False
+        page = Adw.PreferencesPage()
+        for group in (
+            self._build_account(),
+            self._build_shortcut(),
+            self._build_background(),
+            self._build_privacy(),
+            self._build_advanced(),
+        ):
+            page.add(group)
+        self.add(page)
+        deps.wake_word.connect_status(lambda _status: self._refresh_wake_word())
+        self.refresh()
+
+    # ---- construction ------------------------------------------------------
+    @staticmethod
+    def _row(title: str, subtitle: str = "") -> Adw.ActionRow:
+        return Adw.ActionRow(use_markup=False, title=title, subtitle=subtitle)
+
+    @staticmethod
+    def _button(label: str, on_click: Callable[[], None], *classes: str) -> Gtk.Button:
+        button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=list(classes))
+        button.connect("clicked", lambda _button: on_click())
+        return button
+
+    def _build_account(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Account")
+        self._account_row = self._row("")
+        self._logout_button = self._button("Log Out", self._deps.on_logout, "destructive-action")
+        self._account_row.add_suffix(self._logout_button)
+        group.add(self._account_row)
+        return group
+
+    def _build_shortcut(self) -> Adw.PreferencesGroup:
+        self._shortcut_group = Adw.PreferencesGroup(title="Keyboard Shortcut")
+        self._shortcut_row = self._row("Current shortcut")
+        self._remove_button = self._button("Remove", self._remove_shortcut)
+        self._shortcut_row.add_suffix(self._remove_button)
+        self._shortcut_group.add(self._shortcut_row)
+        self._choices: dict[str, tuple[Adw.ActionRow, Gtk.Button]] = {}
+        for binding in (config.HOTKEY_DEFAULT, config.HOTKEY_ALTERNATIVE):
+            row = self._row(_accelerator_label(binding))
+            button = self._button("Set Up", lambda b=binding: self._install_shortcut(b))
+            row.add_suffix(button)
+            self._choices[binding] = (row, button)
+            self._shortcut_group.add(row)
+        return self._shortcut_group
+
+    def _build_background(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="In the Background")
+        self._autostart_row = Adw.SwitchRow(
+            title="Start at login", subtitle="The shortcut and the tray icon are ready right away."
+        )
+        self._autostart_row.connect("notify::active", self._autostart_switched)
+        group.add(self._autostart_row)
+        self._wake_word_row = Adw.SwitchRow(use_markup=False, title="Listen for “Hey Nextcloud”")
+        self._wake_word_row.connect("notify::active", self._wake_word_switched)
+        group.add(self._wake_word_row)
+        self._progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=140)
+        self._progress_row = self._row("Speech model")
+        self._progress_row.add_suffix(self._progress)
+        self._progress_row.set_visible(False)
+        group.add(self._progress_row)
+        return group
+
+    def _build_privacy(self) -> Adw.PreferencesGroup:
+        return Adw.PreferencesGroup(title="Recordings", description=_RETENTION_TEXT)
+
+    def _build_advanced(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Advanced")
+        self._ca_row = self._row("Certificate file")
+        self._ca_reset_button = self._button("Reset", lambda: self._set_ca_file(None))
+        self._ca_row.add_suffix(self._ca_reset_button)
+        self._ca_row.add_suffix(self._button("Choose…", self._choose_ca_file))
+        group.add(self._ca_row)
+        return group
+
+    # ---- current values ----------------------------------------------------
+    def refresh(self) -> None:
+        """Show the current values."""
+        credentials = self._deps.get_credentials()
+        if credentials is None:
+            self._account_row.set_title("Not logged in")
+            self._account_row.set_subtitle("")
+        else:
+            name = credentials.login_name
+            if credentials.user_id != name:
+                name = f"{name} ({credentials.user_id})"
+            self._account_row.set_title(name)
+            self._account_row.set_subtitle(credentials.server)
+        self._logout_button.set_visible(credentials is not None)
+        self._refresh_shortcut()
+        self._refreshing = True
+        self._autostart_row.set_active(autostart.is_enabled())
+        self._refreshing = False
+        self._refresh_wake_word()
+        ca_file = self._deps.settings.load().ca_file
+        self._ca_row.set_subtitle(ca_file or "Only for servers with their own certificate")
+        self._ca_reset_button.set_visible(bool(ca_file))
+
+    def _set_switch(self, row: Adw.SwitchRow, active: bool) -> None:
+        self._refreshing = True
+        row.set_active(active)
+        self._refreshing = False
+
+    # ---- shortcut ----------------------------------------------------------
+    def _refresh_shortcut(self) -> None:
+        if not hotkey.available():
+            self._shortcut_group.set_description(
+                "NC Voice cannot add a shortcut on this desktop. "
+                "In your system settings, add one that runs this command."
+            )
+            self._shortcut_row.set_title("Command")
+            self._shortcut_row.set_subtitle(f"{self._deps.launcher_command} --toggle")
+            self._shortcut_row.set_subtitle_selectable(True)
+            self._remove_button.set_visible(False)
+            for row, _button in self._choices.values():
+                row.set_visible(False)
+            return
+        text = "Starts or stops a conversation from anywhere."
+        if self._deps.launcher_command.endswith(" -m nc_voice"):
+            text += (
+                " NC Voice is not installed yet: run scripts/install.sh first, "
+                "or the shortcut may not work."
+            )
+        self._shortcut_group.set_description(text)
+        current = hotkey.current()
+        self._shortcut_row.set_subtitle(_accelerator_label(current) if current else "Not set up")
+        self._remove_button.set_visible(current is not None)
+        for binding, (row, button) in self._choices.items():
+            row.set_subtitle("")
+            row.set_visible(binding != current)
+            button.set_label("Use This" if current else "Set Up")
+
+    def _install_shortcut(self, binding: str) -> None:
+        conflicts = hotkey.install(f"{self._deps.launcher_command} --toggle", binding)
+        self._refresh_shortcut()
+        if conflicts:
+            # "schema key 'value'": the schema id means nothing to most people.
+            names = ", ".join(c.split(" ", 1)[1].rsplit(" ", 1)[0] for c in conflicts)
+            self._choices[binding][0].set_subtitle(f"Already in use: {names}. Nothing was changed.")
+        self._deps.on_shortcut_changed()
+
+    def _remove_shortcut(self) -> None:
+        hotkey.uninstall()
+        self._refresh_shortcut()
+        self._deps.on_shortcut_changed()
+
+    # ---- start at login ----------------------------------------------------
+    def _autostart_switched(self, row: Adw.SwitchRow, _param: object) -> None:
+        if self._refreshing:
+            return
+        try:
+            autostart.set_enabled(row.get_active(), self._deps.launcher_command)
+        except (OSError, GLib.Error) as error:
+            log.warning("autostart entry: %s", error)
+            self._set_switch(row, autostart.is_enabled())
+            self._toast("Could not change the autostart entry.")
+
+    # ---- wake word ---------------------------------------------------------
+    def _refresh_wake_word(self) -> None:
+        logged_in = self._deps.get_credentials() is not None
+        enabled = self._deps.settings.load().wake_word_enabled
+        status = self._deps.wake_word.status
+        self._set_switch(self._wake_word_row, enabled or self._downloading)
+        self._wake_word_row.set_sensitive(logged_in and not self._downloading)
+        if not logged_in:
+            text = "Log in first. The microphone is off."
+        else:
+            text = _WAKE_WORD_TEXT[status]
+        self._wake_word_row.set_subtitle(text)
+        self._progress_row.set_visible(self._downloading)
+
+    def _wake_word_switched(self, row: Adw.SwitchRow, _param: object) -> None:
+        # The row reports a change once more after this handler has turned it back.
+        if self._refreshing or row.get_active() == self._deps.settings.load().wake_word_enabled:
+            return
+        if row.get_active():
+            self._enable_wake_word()
+        else:
+            self._save_wake_word(False)
+            self._deps.wake_word.disable()
+            self._refresh_wake_word()
+
+    def _enable_wake_word(self) -> None:
+        # Saved first: the app only lets the wake word listen while the switch is on.
+        self._save_wake_word(True)
+        status = self._deps.enable_wake_word()
+        if status in (WakeWordStatus.NO_VOSK, WakeWordStatus.NO_MODEL):
+            self._save_wake_word(False)
+        self._refresh_wake_word()
+        if status is WakeWordStatus.NO_VOSK:
+            self._wake_word_row.set_subtitle(_WAKE_WORD_TEXT[WakeWordStatus.NO_VOSK])
+        elif status is WakeWordStatus.NO_MODEL:
+            self._ask_for_model()
+
+    def _save_wake_word(self, enabled: bool) -> None:
+        self._deps.settings.update(wake_word_enabled=enabled)
+
+    def _ask_for_model(self) -> None:
+        dialog = Adw.AlertDialog(
+            heading="Download the Speech Model?",
+            body=(
+                f"Download the speech model (about {config.WAKE_WORD.model_size_mb} MB) "
+                "from alphacephei.com? It is used only on this device."
+            ),
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("download", "Download")
+        dialog.set_response_appearance("download", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("download")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._model_answer)
+        dialog.present(self)
+
+    def _model_answer(self, _dialog: Adw.AlertDialog, response: str) -> None:
+        if response != "download":
+            self._deps.wake_word.disable()
+            self._refresh_wake_word()
+            return
+        self._downloading = True
+        self._progress.set_fraction(0)
+        self._refresh_wake_word()
+        self._deps.wake_word.download_model(self._progress.set_fraction, self._model_downloaded)
+
+    def _model_downloaded(self, error: AppError | None) -> None:
+        self._downloading = False
+        if error is None and self._deps.get_credentials() is not None:
+            self._enable_wake_word()
+            return
+        self._deps.wake_word.disable()
+        self._refresh_wake_word()
+        if error is not None:
+            self._wake_word_row.set_subtitle(f"The download failed. {error.message}")
+
+    # ---- certificate -------------------------------------------------------
+    def _choose_ca_file(self) -> None:
+        certificates = Gtk.FileFilter(name="Certificates")
+        for suffix in ("pem", "crt", "cer"):
+            certificates.add_suffix(suffix)
+        everything = Gtk.FileFilter(name="All files")
+        everything.add_pattern("*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(certificates)
+        filters.append(everything)
+        chooser = Gtk.FileDialog(title="Choose a Certificate File", filters=filters)
+        root = self.get_root()
+        chooser.open(root if isinstance(root, Gtk.Window) else None, None, self._ca_file_chosen)
+
+    def _ca_file_chosen(self, chooser: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+        try:
+            chosen = chooser.open_finish(result)
+        except GLib.Error:
+            return  # dismissed
+        path = chosen.get_path() if chosen else None
+        if path:
+            self._set_ca_file(path)
+
+    def _set_ca_file(self, path: str | None) -> None:
+        if path is not None:
+            try:
+                ssl.create_default_context(cafile=str(Path(path)))
+            except (OSError, ssl.SSLError) as error:
+                log.warning("certificate file refused: %s", error)
+                self._toast("This file is not a certificate in PEM format.")
+                return
+        self._deps.settings.update(ca_file=path)
+        self._deps.on_ca_file_changed(path)
+        self.refresh()
+
+    def _toast(self, text: str) -> None:
+        self.add_toast(Adw.Toast(title=text, use_markup=False))

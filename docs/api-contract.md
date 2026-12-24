@@ -310,7 +310,7 @@ custom id `chatty-llm:<sessionId>` (`ChattyLLMController.php:668`). Audio tasks 
 `chatty-llm:<sessionId>:<messageId>` (`ChatService.php:1683, 1735`), so a running audio task
 gives `messageTaskId: null` (core matches custom ids exactly: `eq('custom_id', ...)` in
 `TaskMapper::findUserTasksByApp`, server master `lib/private/TaskProcessing/Db/TaskMapper.php:279-289`,
-copy in `/tmp/claude-0/s/838875835575/scratchpad/wf1/srv/`; Nextcloud 35/36 release branches
+nextcloud/server at `44203b7`; Nextcloud 35/36 release branches
 **UNVERIFIED**). Keep the `taskId` from `generate` in memory; do not rely on `check_session`
 to find it. `sessionAgencyPendingActions` here is correct for audio turns too (`:679-692`),
 and it is the value to use after a 200 from `check_generation` (race in section 4.3).
@@ -423,8 +423,8 @@ It also lists internal task types (`core:contextagent:interaction`,
 docs MCP: `ocp/.../ContextAgentInteraction.php`, `ContextAgentAudioInteraction.php`,
 `AudioToAudioChat.php`): on server master `taskTypes()` returns
 `Manager::getAvailableTaskTypes()` unfiltered and only marks internal ones with `isInternal`
-(`core/Controller/TaskProcessingApiController.php:66-148`, `lib/private/TaskProcessing/Manager.php:959-1023`;
-copy in `/tmp/claude-0/s/838875835575/scratchpad/wf1/srv/`; see architecture D3). Nextcloud
+(`core/Controller/TaskProcessingApiController.php:66-148`, `lib/private/TaskProcessing/Manager.php:959-1023`,
+nextcloud/server at `44203b7`; see architecture D3). Nextcloud
 35/36 release branches: **UNVERIFIED**, test on the real server.
 
 The Assistant capabilities (`/ocs/v2.php/cloud/capabilities` -> `assistant`) only give

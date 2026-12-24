@@ -1,0 +1,287 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# NC Voice
+
+Talk with your Nextcloud Assistant. Hands-free, on Ubuntu.
+
+You speak. It answers out loud. Then it listens again.
+
+> **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
+
+**Status: version 0.1.0, early.** It has only been tested with a fake server so far.
+See [What has been tested](#what-has-been-tested).
+
+## What you need
+
+- Ubuntu 24.04 with the normal GNOME desktop
+- A microphone and speakers
+- An account on a Nextcloud 35 or 36 server with the **Assistant** app
+- These four parts set up on that server (ask your admin):
+  1. Speech to text
+  2. A chat model
+  3. Text to speech
+  4. Context Agent
+
+If a part is missing, NC Voice tells you which one.
+
+## Install
+
+Do the steps in order. Copy one command at a time into the Terminal.
+
+**1. Install the system packages.**
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gir1.2-secret-1 python3-requests gnome-keyring git
+```
+
+You should see: the list of packages, then your normal prompt again, without a line that starts with `E:`.
+
+**2. Download NC Voice.**
+
+```bash
+git clone https://github.com/funana777/nc-voice ~/nc-voice
+```
+
+You should see: `Cloning into ...`. You now have a folder `nc-voice` in your home folder.
+Keep it. The app runs from there.
+
+**3. Install it for your user.**
+
+```bash
+~/nc-voice/scripts/install.sh
+```
+
+You should see: `NC Voice is installed.`
+
+**4. Start it.**
+
+```bash
+~/.local/bin/nc-voice
+```
+
+You should see: a small window that asks for your server address.
+
+**5. Log in.** Type your server address and click **Log in with browser**.
+Then allow the access in your browser.
+
+You should see: the window changes from the login page to the conversation page.
+
+Browser did not open? Click **Copy link** and paste the address into your browser.
+
+## Your first conversation
+
+1. Click **Start**.
+   You should see: **Listening** and a red microphone.
+2. Say something. Then stop talking.
+   You should hear: a soft sound. You should see: **Thinking**.
+3. Wait. A slow server can take a while. That is normal.
+   You should hear: the answer. Its text is in the window too.
+4. The red microphone comes back. Just keep talking.
+5. Finished? Say nothing for 8 seconds, or press **Esc**.
+
+Closing the window does not quit the app. To quit: top bar icon > **Quit**.
+
+**If the Assistant wants to do something** (for example add a calendar event), it asks first:
+
+- **Enter** or **Confirm** = do it.
+- **Esc** or **Cancel** = do not do it. This also ends the conversation.
+- Saying "yes" does not work in this version.
+- No choice for 60 seconds = the conversation ends.
+- After Cancel or a timeout, the open request stays in that chat on your server.
+  You can still accept it there, in the web version of the Assistant.
+
+**While the Assistant speaks,** the microphone is off. Esc or the shortcut ends the whole conversation.
+
+## Set up the keyboard shortcut (recommended)
+
+1. Click the NC Voice icon in the top bar, then **Settings**. (The menu button in the window has it too.)
+2. Find **Alt+Super+Space** and click **Set Up**. Super is the Windows key.
+   You should see: the shortcut next to **Current shortcut**.
+3. Press **Alt+Super+Space**.
+   You should see: the window opens and listens. Press it again to stop.
+
+Is the shortcut already in use? The settings say by what. Set up **Ctrl+Super+Space** instead.
+
+Tip: switch on **Start at login** in the settings. Then the shortcut works right away.
+
+## Wake word "Hey Nextcloud" (optional)
+
+It is off by default. When it is on, the **microphone is on all the time**, and the top bar icon shows that.
+The phrase is detected on your computer. Nothing is sent to your server before you say it.
+
+**1. Install one more system package.**
+
+```bash
+sudo apt install python3-venv
+```
+
+You should see: your normal prompt again, without a line that starts with `E:`.
+
+**2. Install the wake-word support.**
+
+```bash
+~/nc-voice/scripts/install-wakeword.sh
+```
+
+You should see: `The wake-word support is installed.`
+
+**3. Restart NC Voice.** Top bar icon > **Quit**. Then start it again.
+
+**4. Switch it on.** Settings > **Listen for “Hey Nextcloud”**.
+It asks before it downloads the speech model (about 40 MB, from alphacephei.com). Click **Download**.
+
+You should see: a different icon in the top bar.
+
+**5. Say "Hey Nextcloud".**
+
+You should see: the window opens and listens.
+
+## What happens to your recordings
+
+| What | On your computer | On your server |
+| --- | --- | --- |
+| Your voice messages | Deleted right after the upload | In your Assistant folder. The app deletes them after **48 hours**. |
+| Spoken answers | Deleted right after playback | **The app cannot delete them.** The server removes them itself, after about 6 months. |
+| The text of the chat | Only shown in the window | Stays in the Assistant, as a chat named "NC Voice" with date and time |
+
+Good to know:
+
+- The 48-hour clean-up only works while NC Voice runs, you are logged in, and the server is reachable.
+  If it was off, it cleans up at the next start.
+- Recordings are deleted for good, not moved to the trash bin.
+  Older servers that do not support this move them to the trash bin.
+- Without the wake word, the microphone is on only while the window says **Listening**.
+- Your app password is in the GNOME keyring, never in a plain file.
+
+## Server with its own (self-signed) certificate
+
+NC Voice never skips the certificate check. Choose **one** way:
+
+- **Best:** install your server's certificate authority on this computer (see
+  [Ubuntu's guide](https://documentation.ubuntu.com/server/how-to/security/install-a-root-ca-certificate-in-the-trust-store/)).
+- **Or:** in NC Voice, Settings > **Advanced** > **Certificate file** > **Choose…**, and pick the certificate (PEM format).
+
+## Log out
+
+Settings > **Log Out**.
+
+- Your server is asked to cancel the app password. It is also removed from your keyring.
+- **Recordings from the last 48 hours stay on the server.** They are deleted if you log in again with the same
+  account on this computer. Or delete them yourself in your Assistant folder: their names contain `nc-voice-`.
+- If your server was not reachable, also remove **NC Voice (Linux)** on your server:
+  Personal settings > Security.
+
+## Update
+
+**1. Get the new version.**
+
+```bash
+git -C ~/nc-voice pull
+```
+
+**2. Install it again.** Your settings stay.
+
+```bash
+~/nc-voice/scripts/install.sh
+```
+
+You should see: `NC Voice is installed.` Then quit NC Voice and start it again.
+
+## Uninstall
+
+**1. In NC Voice:** Settings > **Remove** the shortcut, switch off **Start at login**, and **Log Out**.
+Then top bar icon > **Quit**.
+
+**2. Did you install the wake word?** Remove it. If not, skip this step.
+
+```bash
+~/nc-voice/scripts/install-wakeword.sh --uninstall
+```
+
+You should see: a line that starts with `Removed`.
+
+**3. Remove the app.**
+
+```bash
+~/nc-voice/scripts/install.sh --uninstall
+```
+
+You should see: `NC Voice is uninstalled.` It removes only what the installer created.
+It lists what it kept, for example your settings and the speech model.
+
+**4. Delete the folder** `nc-voice` in your home folder.
+
+## Something does not work
+
+| You see | Do this |
+| --- | --- |
+| `ONE STEP LEFT` after installing | Run the command it shows. |
+| `nc-voice: command not found` | Use `~/.local/bin/nc-voice`, or log out of Ubuntu and in again. |
+| "... is not set up on your server" | Ask your admin to set up that part. |
+| "Cannot reach your Nextcloud server." | Open your server in the browser. Works? Check the address in NC Voice. |
+| "The certificate of your server is not trusted." | See [Server with its own certificate](#server-with-its-own-self-signed-certificate). |
+| "Your login is no longer valid." | Log in again. |
+| "Microphone not available." | Ubuntu Settings > Sound > Input: choose your microphone. Speak: the bar must move. |
+| It does not hear you | Same place: turn the input volume up. Quiet voices can be missed. |
+| It never notices that you stopped | Move away from the noise, or use a headset. |
+| Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
+| No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
+| It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
+| "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. |
+
+Still stuck? Quit NC Voice. Then start it like this and read the messages in the Terminal:
+
+```bash
+~/.local/bin/nc-voice --debug
+```
+
+## What has been tested
+
+**Tested automatically, on a computer without a real microphone or desktop:**
+
+- Whole conversations, against a **fake Nextcloud server** that we wrote ourselves
+- The microphone is on only while it should be
+- Recordings are deleted after 48 hours (with a clock that we moved forward)
+- Recording and pause detection, with computer-made sound
+- The wake word, with a computer-made voice
+- The install scripts, in a temporary home folder
+
+**Not tested yet:**
+
+- A real Nextcloud server with real speech, chat and Context Agent
+- Real microphones, speakers and noisy rooms
+- Real voices and accents for "Hey Nextcloud"
+- The shortcut and the top bar icon on a real Ubuntu desktop
+
+So the first real use can show problems that the tests did not.
+
+## Not in version 1
+
+- Interrupting the Assistant by speaking
+- Confirming an action by voice
+- Other wake words, or other languages for the wake word
+- Turning your speech into text on your computer (your server does that)
+- A Snap or Flatpak package
+- Other desktops than Ubuntu with GNOME
+
+## For developers
+
+Design: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [server API](docs/api-contract.md).
+
+Install the test tools:
+
+```bash
+sudo apt install python3-pytest python3-venv xvfb dbus-daemon espeak-ng
+```
+
+Run all tests:
+
+```bash
+~/nc-voice/scripts/run-tests.sh
+```
+
+You should see: a last line with `passed`. Some tests are skipped if their tools are missing, for example without the wake word.
+The tests use throw-away folders. They do not touch your settings or your keyring.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). "Nextcloud" is a trademark of Nextcloud GmbH. It is used here only to say what the app works with.
