@@ -140,8 +140,12 @@ NETWORK = NetworkDesign(
     server_check_max_age_s=600.0,
     # Also the normal state while the server turns the answer into speech.
     undelivered_answer_wait_s=120.0,
+    speech_timeout_s=30.0,
     revoke_timeout_s=5.0,
 )
+
+# Longest text that is sent to text to speech. Common speech services accept 4096 characters.
+SPEECH_MAX_CHARS = 4000
 
 RETENTION = RetentionDesign(
     retention_s=48 * 3600,

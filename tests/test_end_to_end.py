@@ -309,6 +309,7 @@ def test_two_turns_that_end_with_silence(make_world):
 def test_an_answer_without_sound_is_announced_before_listening(make_world):
     """F3: the attention sound, and only after it the microphone (the watcher checks this)."""
     world = make_world(turn_script=[turn("Read this.", audio=None)])
+    world.nc.speech_status = "STATUS_FAILED"
     world.start()
     world.say_something()
     world.until(lambda: Earcon.ATTENTION in world.audio.earcons, "the attention sound")
@@ -404,13 +405,18 @@ def test_no_assistant(make_world, server, kind):
 
 
 # ---- confirmation --------------------------------------------------------------
-@pytest.mark.parametrize("spoken", [True, False], ids=["spoken", "text-only"])
-def test_confirm_runs_the_action_and_the_conversation_goes_on(make_world, spoken):
-    done = turn("The event is in your calendar.", **({} if spoken else {"audio": None}))
+@pytest.mark.parametrize("speech", ["server", "requested", "failed"])
+def test_confirm_runs_the_action_and_the_conversation_goes_on(make_world, speech):
+    """The real server sends no audio after a confirmation: the app requests the speech."""
+    spoken = turn("The event is in your calendar.")
+    done = spoken if speech == "server" else {**spoken, "audio": None}
     world = make_world(
         turn_script=[turn("Shall I add it?", pending_actions=[CALENDAR]), done],
         stale_pending_in_200=True,  # the race of api-contract.md 4.3
     )
+    world.nc.speech = (spoken["audio"], "audio/x-wav")
+    if speech == "failed":
+        world.nc.speech_status = "STATUS_FAILED"
     world.start()
     world.say_something()
     world.until_state(ConvState.CONFIRMING)
@@ -427,9 +433,29 @@ def test_confirm_runs_the_action_and_the_conversation_goes_on(make_world, spoken
     assert len(generated) == 2 and "agencyConfirm=1" in generated[1]
     assert world.args_of("assistant_text")[-1] == ("The event is in your calendar.",)
     assert len(world.args_of("confirmation_requested")) == 1  # not asked twice
-    assert world.audio.playbacks == [PlaybackResult.EOS] * (2 if spoken else 1)
+    assert world.audio.playbacks == [PlaybackResult.EOS] * (1 if speech == "failed" else 2)
+    assert len(world.nc.sent("POST", "/taskprocessing/schedule")) == (0 if speech == "server" else 1)
     assert world.until_ended() == (EndReason.NO_SPEECH, None)
     assert len(world.nc.sessions) == 1 and world.local_audio() == []
+
+
+def test_the_answer_is_shown_while_its_speech_is_slow(make_world):
+    """And a stop in that time keeps it: the action is done."""
+    world = make_world(turn_script=[turn("Shall I share it?", pending_actions=[CALENDAR]),
+                                    turn("Done: https://cloud/s/AbC", audio=None)])
+    world.nc.speech_status = "STATUS_RUNNING"
+    world.start()
+    world.say_something()
+    world.until_state(ConvState.CONFIRMING)
+    world.controller.handle(ConfirmChoice(True))
+    shown = [("Shall I share it?",), ("Done: https://cloud/s/AbC",)]
+    world.until(lambda: world.args_of("assistant_text") == shown, "the text", timeout=5)
+    world.until(lambda: world.nc.sent("GET", "/taskprocessing/task/"), "the speech request")
+    assert world.controller.state is ConvState.THINKING  # the microphone is closed
+    world.controller.handle(ESC)
+    world.settle()
+    assert world.args_of("assistant_text") == shown
+    assert world.args_of("conversation_ended") == [(EndReason.USER_STOP, None)] and world.local_audio() == []
 
 
 @pytest.mark.parametrize("reason", [EndReason.CONFIRM_CANCELLED, EndReason.CONFIRM_TIMEOUT])

@@ -14,6 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from .. import config  # noqa: E402
 from ..account import AccountManager  # noqa: E402
+from ..plaintext import action_title, readable  # noqa: E402
 from ..types import (  # noqa: E402
     AppError,
     ConversationObserver,
@@ -102,7 +103,9 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         on_confirm: Callable[[bool], None],
         on_start: Callable[[], None],
         on_stop: Callable[[StopSource], None],
+        on_log_in: Callable[[], None] | None = None,
     ) -> None:
+        """``on_log_in``: the user clicked "Log in" in the banner (default: ``show_login``)."""
         super().__init__(
             application=app, title=config.APP_NAME, default_width=380, default_height=520
         )
@@ -124,7 +127,8 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._pages.add_named(self._build_conversation_page(), "conversation")
 
         self._banner = Adw.Banner(use_markup=False)
-        self._banner.connect("button-clicked", lambda _banner: self.show_login())
+        log_in = on_log_in or self.show_login
+        self._banner.connect("button-clicked", lambda _banner: log_in())
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.append(self._banner)
         content.append(self._pages)
@@ -422,7 +426,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._add_message(text, "user")
 
     def assistant_text(self, text: str) -> None:
-        self._add_message(text, "assistant")
+        self._add_message(readable(text), "assistant")
 
     def confirmation_requested(self, prompt: str, actions: tuple[PendingAction, ...]) -> None:
         self._confirm_prompt.set_label(prompt)
@@ -430,7 +434,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         for action in actions:
             self._confirm_actions.append(Adw.ActionRow(
                 use_markup=False, activatable=False,
-                title=action.name.strip() or config.CONFIRM_ACTION_FALLBACK,
+                title=action_title(action.name),
                 subtitle=_describe_arguments(action),
             ))
         self._confirmation.set_visible(True)

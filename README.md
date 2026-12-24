@@ -7,8 +7,8 @@ You speak. It answers out loud. Then it listens again.
 
 > **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
-**Status: version 0.1.0, early.** It has only been tested with a fake server so far.
-See [What has been tested](#what-has-been-tested).
+**Status: version 0.1.0, early.** Tested with a fake server and one real test server, with computer-made voices.
+Not yet tested with real microphones or on a real Ubuntu desktop. See [What has been tested](#what-has-been-tested).
 
 ## What you need
 
@@ -95,6 +95,7 @@ Closing the window does not quit the app. To quit: top bar icon > **Quit**.
 - Esc *after* Confirm is too late. The action may still be carried out.
 - Is another window in front? Then a notification tells you. Click it.
 - Saying "yes" does not work in this version.
+- After Confirm you hear the result. This can take a moment longer than a normal answer.
 - No choice for 60 seconds = the conversation ends.
 - After Cancel or a timeout, the open request stays in that chat on your server.
   You can still accept it there, in the web version of the Assistant.
@@ -117,7 +118,8 @@ Tip: switch on **Start at login** in the settings. Then the shortcut works right
 
 It is off by default. When it is on, the **microphone is on all the time**, and the top bar icon shows that.
 The phrase is detected on your computer. Nothing is sent to your server before you say it.
-While your screen is locked, the microphone is off.
+While your screen is locked or has turned off by itself, the microphone is off.
+To listen longer: Ubuntu Settings > Power > **Screen Blank**.
 
 **1. Install one more system package.**
 
@@ -164,6 +166,7 @@ Good to know:
   Older servers that do not support this move them to the trash bin.
 - Without the wake word, the microphone is on only while the window says **Listening**.
 - Locking your screen ends the conversation and closes the microphone.
+- During a conversation, the screen does not turn off by itself.
 - The app deletes a recording only if its name still contains the long `nc-voice-...` code.
   You may move it or add words to the name. If you remove the code, the file stays.
 - Your app password is in the GNOME keyring, never in a plain file.
@@ -231,7 +234,9 @@ It lists what it kept, for example your settings and the speech model.
 | You see | Do this |
 | --- | --- |
 | `Abort.` or a line with `E:` while installing packages | Check your internet. Close other update windows. Then run `sudo apt update` and the command again. At `[Y/n]`, press **Enter**. |
-| `Username for 'https://github.com':` or `fatal:` while downloading | See [The download asks for a login](#the-download-asks-for-a-login). |
+| `already exists and is not an empty directory` while downloading | You already have it. Go on with step 4 of [Install](#install). |
+| `unable to access` or `Could not resolve host` while downloading | Check your internet. Then run the command again. |
+| `Username for 'https://github.com':`, `Authentication failed` or `not found` while downloading | See [The download asks for a login](#the-download-asks-for-a-login). |
 | `ONE STEP LEFT` after installing | Run the command it shows. |
 | `nc-voice: command not found` | Use `~/.local/bin/nc-voice`, or log out of Ubuntu and in again. |
 | "... is not set up on your server" | Ask your admin to set up that part. |
@@ -247,7 +252,7 @@ It lists what it kept, for example your settings and the speech model.
 | Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
-| "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. |
+| "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. If the screen has turned off by itself, wake it up first. To keep it on longer: Ubuntu Settings > Power > **Screen Blank**. |
 | The microphone was unplugged | Plug it in again. The wake word comes back by itself within a minute. |
 | You use a screen reader | Use a headset. Otherwise the microphone can record what the screen reader says. |
 
@@ -267,11 +272,16 @@ Then you need access to the project on GitHub. Press **Ctrl+C** first.
    sudo apt install gh
    ```
 
-2. Log in. Press **Enter** at every question.
+2. Start the login. Press **Enter** at every question, until you see a code.
 
    ```bash
    gh auth login
    ```
+
+   The Terminal shows a code like `ABCD-1234`. Select it and press **Ctrl+Shift+C** to copy it.
+   Then press **Enter**. Your browser opens.
+
+   In the browser: log in to GitHub, paste the code and click **Authorize**. Then go back to the Terminal.
 
    You should see: `Logged in as` and your name.
 
@@ -296,11 +306,15 @@ Then go on with step 4 of [Install](#install).
 - The wake word, with a computer-made voice
 - The install scripts, in a temporary home folder
 
+**Tested on a real Nextcloud 35.0.4 test server:**
+
+- Whole conversations with speech, chat and Context Agent, also with a confirmed action.
+  The voices were **computer-made**.
+
 **Not tested yet:**
 
-- A real Nextcloud server with real speech, chat and Context Agent
 - Real microphones, speakers and noisy rooms
-- Real voices and accents for "Hey Nextcloud"
+- Human voices and accents, in conversations and for "Hey Nextcloud"
 - The shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
 - A real screen reader
 

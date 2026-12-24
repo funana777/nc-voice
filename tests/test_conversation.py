@@ -54,6 +54,8 @@ TO["speaking"] = [*TO["thinking"], _with_token(TurnDone, AUDIO)]
 TO["speaking_actions"] = [*TO["thinking"], _with_token(TurnDone, AUDIO_ACTIONS)]
 TO["confirming"] = [*TO["thinking"], _with_token(TurnDone, make_turn_result(answer_text="", pending_actions=(ACTION,)))]
 TO["thinking_confirm"] = [*TO["confirming"], lambda m: ConfirmChoice(True)]
+TO["answered"] = [*TO["thinking"], _with_token(AnswerReceived, QUESTION, ANSWER)]
+TO["answered_confirm"] = [*TO["thinking_confirm"], _with_token(AnswerReceived, None, ANSWER)]
 
 
 def machine_in(situation):
@@ -64,7 +66,7 @@ def machine_in(situation):
 
 
 TOKENS = {"idle": 0, "preparing": 1, "listening": 2, "thinking": 3, "speaking": 4, "speaking_actions": 4,
-          "confirming": 4, "thinking_confirm": 5}
+          "confirming": 4, "thinking_confirm": 5, "answered": 3, "answered_confirm": 5}
 CANCEL = {
     "preparing": [CancelNetwork()],
     "listening": [CancelRecording()],
@@ -124,6 +126,20 @@ ROWS = {
                         [ShowAssistantText(ANSWER), SetStage(Stage.SPEAKING), PlayAnswer(6, MP3)], S.SPEAKING, 6),
     "confirmed-more-actions": ("thinking_confirm", turn("thinking_confirm", answer_text="", pending_actions=(ACTION,)),
                                ask(6, ACTION), S.CONFIRMING, 6),
+    # The text comes first and is shown once. The microphone stays closed until TurnDone.
+    "text-first": ("thinking", AnswerReceived(3, QUESTION, ANSWER), SAID, S.THINKING, 3),
+    "text-first-no-transcript": ("thinking", AnswerReceived(3, None, ANSWER),
+                                 [ShowUserText("(voice message)"), ShowAssistantText(ANSWER)], S.THINKING, 3),
+    "text-first-confirmed": ("thinking_confirm", AnswerReceived(5, None, ANSWER), [ShowAssistantText(ANSWER)],
+                             S.THINKING, 5),
+    "then-audio": ("answered", TurnDone(3, AUDIO), [SetStage(Stage.SPEAKING), PlayAnswer(4, MP3)], S.SPEAKING, 4),
+    "then-no-audio": ("answered", turn(), [PlayEarcon(Earcon.ATTENTION), *listen(4)], S.LISTENING, 4),
+    "then-actions": ("answered", turn(pending_actions=(ACTION,)), ask(4, ACTION), S.CONFIRMING, 4),
+    "then-failed": ("answered", TurnFailed(3, ERR), fail(ERR), S.IDLE, 4),
+    "then-confirmed-audio": ("answered_confirm", turn("answered_confirm", answer_audio_path=MP3),
+                             [SetStage(Stage.SPEAKING), PlayAnswer(6, MP3)], S.SPEAKING, 6),
+    **{f"then-stop-{s}": (s, Stop(StopSource.ESCAPE), [CancelNetwork(), *end(EndReason.USER_STOP)],
+                          S.IDLE, TOKENS[s] + 1) for s in ("answered", "answered_confirm")},
     "turn-failed": ("thinking", TurnFailed(3, ERR), fail(ERR), S.IDLE, 4),
     "confirm-turn-failed": ("thinking_confirm", TurnFailed(5, ERR), fail(ERR), S.IDLE, 6),
     **{f"played-{r.value}": ("speaking", PlaybackFinished(4, r), listen(5), S.LISTENING, 5)
@@ -165,7 +181,7 @@ def token_events(token):
     return [
         PrepareDone(token, 99), PrepareFailed(token, ERR), SpeechStarted(token),
         *(RecordingFinished(token, r, WAV) for r in RecordResult),
-        TurnDone(token, AUDIO), TurnFailed(token, ERR),
+        AnswerReceived(token, QUESTION, ANSWER), TurnDone(token, AUDIO), TurnFailed(token, ERR),
         *(PlaybackFinished(token, r) for r in PlaybackResult),
         TimerFired(TimerKind.CONFIRM_TIMEOUT, token),
     ]
@@ -185,7 +201,7 @@ EXPECTED_EVENTS = {
     "idle": (),
     "preparing": (PrepareDone, PrepareFailed),
     "listening": (SpeechStarted, RecordingFinished),
-    "thinking": (TurnDone, TurnFailed),
+    "thinking": (AnswerReceived, TurnDone, TurnFailed),
     "speaking": (PlaybackFinished,),
     "confirming": (TimerFired, ConfirmChoice),
 }
@@ -233,6 +249,8 @@ def test_confirmation_prompt():
     braces = PendingAction("Send {x}", None, {}, {})
     assert confirmation_prompt([ACTION, unnamed, braces]) == (
         "The Assistant wants to: Create event; do an action; Send {x}. Confirm?")
+    raw = PendingAction("create_public_sharing_link", None, {}, {})
+    assert confirmation_prompt([raw]) == "The Assistant wants to: Create public sharing link. Confirm?"
 
 
 def test_confirm_timeout_comes_from_the_design():

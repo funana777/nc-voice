@@ -370,6 +370,20 @@ def test_login_page_after_a_refused_login_keeps_the_wake_word_paused(make_app):
     assert parts.wake_word.status is WakeWordStatus.LISTENING
 
 
+def test_login_page_from_the_banner_closes_the_wake_word_microphone(make_app):
+    from nc_voice.types import Credentials
+
+    parts = make_app(wake_word=True)
+    parts.app._cleanup_refused()
+    assert parts.wake_word.status is WakeWordStatus.LISTENING  # this page shows it
+    parts.window._banner.emit("button-clicked")
+    assert parts.window.page == "login" and parts.wake_word.status is WakeWordStatus.PAUSED
+    parts.app._resume_wake_word()  # for example after a sound or the lock screen
+    assert parts.wake_word.status is WakeWordStatus.PAUSED
+    parts.app._logged_in(Credentials(SERVER, "alice@example.com", "new", "alice"))
+    assert parts.wake_word.status is WakeWordStatus.LISTENING
+
+
 def test_quitting_right_after_logout_forgets_the_account(make_app):
     parts = make_app()
     parts.keyring.clearing = []
@@ -536,6 +550,32 @@ def test_app_started_behind_the_lock_screen(make_app):
     finally:
         Gio.bus_unown_name(name)
         bus.unregister_object(exported)
+
+
+@pytest.mark.parametrize("cookie", [7, 0])  # 0: the desktop does not support it
+def test_screen_stays_on_only_during_a_conversation(make_app, monkeypatch, cookie):
+    """GNOME reports a screen that turns off by itself like a lock."""
+    from gi.repository import Gtk
+
+    from nc_voice.app import NCVoiceApp
+
+    parts, calls = make_app(wake_word=True), []
+    monkeypatch.setattr(NCVoiceApp, "inhibit",
+                        lambda _app, window, flags, _reason: calls.append((window, flags)) or cookie)
+    monkeypatch.setattr(NCVoiceApp, "uninhibit", lambda _app, number: calls.append(number))
+    keep_on = (parts.window, Gtk.ApplicationInhibitFlags.IDLE)
+    released = [cookie] if cookie else []
+    parts.app._toggle(StartSource.HOTKEY)
+    assert calls == [keep_on]
+    parts.audio.finish_recording()
+    finish_sounds(parts)
+    assert calls == [keep_on]
+    parts.escape()
+    assert calls == [keep_on, *released]
+    finish_sounds(parts)
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.app._quit()
+    assert calls == [keep_on, *released] * 2
 
 
 # ---- confirmation behind another window ----------------------------------------

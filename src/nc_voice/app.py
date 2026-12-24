@@ -160,7 +160,8 @@ class NCVoiceApp(Adw.Application):
         self._quit_timer = 0
         self._screen_lock: ScreenLock | None = None
         self._locked = False  # the GNOME screen lock is on
-        self._login_refused = False  # the last conversation ended with a 401
+        self._login_refused = False  # the window asks for a new login, but the account is kept
+        self._idle_inhibitor = 0  # keeps the screen on during a conversation
 
     # ---- GApplication ------------------------------------------------------
     def do_handle_local_options(self, options: GLib.VariantDict) -> int:
@@ -197,6 +198,7 @@ class NCVoiceApp(Adw.Application):
             on_confirm=lambda yes: self._controller.handle(ConfirmChoice(yes)),
             on_start=lambda: self._controller.handle(Start(StartSource.WINDOW)),
             on_stop=lambda source: self._controller.handle(Stop(source)),
+            on_log_in=self._log_in_again,
         )
         self._window.connect("notify::visible", lambda *_args: self._update_notification())
         self._shortcut_changed()
@@ -348,6 +350,12 @@ class NCVoiceApp(Adw.Application):
         if self._credentials is not None and not self._controller.active:
             self._window.error(AppError(ErrorKind.AUTH, config.ERROR_MESSAGES[ErrorKind.AUTH]))
 
+    def _log_in_again(self) -> None:
+        """The "Log in" button of the banner. The login page has no microphone indicator."""
+        self._login_refused = True
+        self._wake_word.pause()
+        self._window.show_login()
+
     def _logout(self) -> None:
         credentials = self._credentials
         if credentials is None or self._account_busy:
@@ -387,6 +395,10 @@ class NCVoiceApp(Adw.Application):
         if self._tray is not None:
             self._tray.set_item_label(_ITEM_TOGGLE, "Stop conversation")
         self._window.present()
+        # Talking does not count as activity. GNOME would turn the screen off after a few
+        # minutes and report it like a lock, which ends the conversation.
+        self._idle_inhibitor = self.inhibit(
+            self._window, Gtk.ApplicationInhibitFlags.IDLE, "A conversation is running")
 
     def _stage_changed(self, stage: Stage) -> None:
         self._stage = stage
@@ -404,6 +416,9 @@ class NCVoiceApp(Adw.Application):
 
     def _conversation_ended(self, error: AppError | None) -> None:
         self.lookup_action("preferences").set_enabled(True)
+        if self._idle_inhibitor:
+            self.uninhibit(self._idle_inhibitor)
+            self._idle_inhibitor = 0
         if self._tray is not None:
             self._tray.set_item_label(_ITEM_TOGGLE, "Start conversation")
         self._login_refused = error is not None and error.kind is ErrorKind.AUTH

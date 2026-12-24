@@ -421,7 +421,7 @@ def test_upload_that_finishes_after_logout_belongs_to_the_old_account():
     # The upload is running while the user switches accounts: do that from inside the job.
     original = app.backend.run_voice_turn
 
-    def slow_upload(session_id, path, answers, cancel, on_uploaded):
+    def slow_upload(session_id, path, answers, cancel, on_uploaded, on_answer):
         def uploaded(file):
             app.controller.set_backend(other, server="https://other", user_id="bob")
             on_uploaded(file)
@@ -572,6 +572,29 @@ def test_cancel_esc_and_timeout_end_without_a_request(act, reason):
     assert app.observer.names().count("confirmation_hidden") == 1
     app.scheduler.advance(120_000)
     assert app.ended == [reason]
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_the_text_is_shown_while_the_speech_is_being_made(confirmed):
+    done = make_turn_result(answer_text="Done.", user_transcript=None if confirmed else "Do it.")
+    first = make_turn_result(answer_text="", pending_actions=(ACTION,))
+    app = App(runner=DeferredRunner(), backend=FakeAssistantBackend(
+        voice_turns=[first] if confirmed else [done], confirmation_turns=[done]))
+    app.start()
+    app.runner.run_all()
+    app.speak()
+    if confirmed:
+        app.runner.run_all()
+        app.handle(ConfirmChoice(True))
+    finish = app.runner.begin_next()
+    app.runner.deliver_posts()  # the result waits for the speech
+    app.quiet()
+    assert app.state is ConvState.THINKING and not app.audio.mic_open
+    assert app.observer.args_of("assistant_text") == [("Done.",)]
+    app.handle(ESC)
+    finish()
+    assert app.observer.args_of("assistant_text") == [("Done.",)]  # not "may still be carried out"
+    assert app.ended == [EndReason.USER_STOP]
 
 
 # --- account changes and shutdown ----------------------------------------------------------------------------------

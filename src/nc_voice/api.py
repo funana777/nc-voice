@@ -8,8 +8,8 @@ Rules that keep credentials and the user's files safe:
 * ``request()`` is the only function that performs HTTP. It never follows a
   redirect to another origin, and never re-sends a request body or a
   state-changing request because of a redirect.
-* ``generate`` schedules work although it is a GET. It uses its own connection
-  without any retry.
+* ``generate`` (although it is a GET) and ``schedule_speech`` schedule work. They use
+  their own connection without any retry.
 * PUT and POST use a new connection each time. They cannot be repeated safely, so
   they must not start on a kept connection that died unnoticed, for example when
   the computer changed to another Wi-Fi.
@@ -40,7 +40,9 @@ from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 from . import config
+from .plaintext import speakable
 from .types import (
+    AnswerCallback,
     AnswerLostError,
     Attachment,
     AssistantNotInstalledError,
@@ -60,6 +62,7 @@ from .types import (
     ServerBusyError,
     ServerCheck,
     ServerError,
+    ServerPart,
     TaskFailedError,
     TLSError,
     TurnResult,
@@ -70,6 +73,7 @@ log = logging.getLogger(__name__)
 
 _CHAT = "/ocs/v2.php/apps/assistant/chat"
 _API = "/ocs/v2.php/apps/assistant/api/v1"
+_TASKS = "/ocs/v2.php/taskprocessing"
 _DAV_FILES = "/remote.php/dav/files/"
 _NS = {"d": "DAV:", "oc": "http://owncloud.org/ns"}
 _MAX_REDIRECTS = 5
@@ -363,6 +367,12 @@ def _expect(response: requests.Response, what: str, *ok: int) -> requests.Respon
     raise ServerError(detail, status=response.status_code, code=code)
 
 
+def _audio_content(response: requests.Response) -> tuple[bytes, str]:
+    """``(bytes, content type)`` of a downloaded file."""
+    content_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    return response.content, content_type
+
+
 def _raise_if_cancelled(cancel: CancelToken) -> None:
     if cancel.is_set():
         raise OperationCancelled("cancelled")
@@ -407,16 +417,26 @@ class NCClient:
         *,
         session: requests.Session | None = None,
         read_timeout: float | None = None,
+        time_left: float | None = None,
         **kw: Any,
     ) -> requests.Response:
+        """``time_left`` shortens the timeouts of a call that must not take longer."""
         if session is None and method in ("PUT", "POST"):
             with make_http_session(self._design) as fresh:
                 return self._call(method, path, session=fresh, read_timeout=read_timeout, **kw)
+        timeout = (self._design.connect_timeout_s, read_timeout or self._design.read_timeout_s)
+        if time_left is not None:
+            timeout = (min(timeout[0], time_left), min(timeout[1], time_left))
         return request(
             session or self._http(retries=True), method, self._server + path, verify=self._verify,
-            auth=self._auth, timeout=(self._design.connect_timeout_s, read_timeout or self._design.read_timeout_s),
-            **kw,
+            auth=self._auth, timeout=timeout, **kw,
         )
+
+    def _is_transient(self, exc: NCError) -> bool:
+        """True for errors that can go away by asking again."""
+        if isinstance(exc, ServerError):
+            return exc.status == 429 or exc.status in self._design.retry_status_forcelist
+        return isinstance(exc, NetworkError)
 
     # --- core -------------------------------------------------------------
 
@@ -538,20 +558,19 @@ class NCClient:
             answer: ChatMessage | int = 0
             try:
                 answer = self.check_generation(task_id, session_id)
-            except NetworkError as exc:
-                log.info("polling task %s: %s; trying again", task_id, exc.detail)
-            except ServerError as exc:
-                if exc.status != 429 and exc.status not in self._design.retry_status_forcelist:
+            except (NetworkError, ServerError) as exc:
+                if not self._is_transient(exc):
                     raise
-                log.info("polling task %s: HTTP %s; trying again", task_id, exc.status)
+                log.info("polling task %s: %s; trying again", task_id, exc.detail)
             _raise_if_cancelled(cancel)
             if isinstance(answer, ChatMessage):
                 return answer
             now = time.monotonic()
-            if answer == _TASK_SUCCESSFUL and lost_at is None:
-                lost_at = now + self._design.undelivered_answer_wait_s
-            if lost_at is not None and now >= lost_at:
-                raise AnswerLostError(f"task {task_id} is finished, but the server has no answer")
+            if answer == _TASK_SUCCESSFUL:  # not after a failed poll: the answer may be there by now
+                if lost_at is None:
+                    lost_at = now + self._design.undelivered_answer_wait_s
+                if now >= lost_at:
+                    raise AnswerLostError(f"task {task_id} is finished, but the server has no answer")
             remaining = deadline - now
             if remaining <= 0:
                 raise GenerationTimeout(f"task {task_id} did not finish in time")
@@ -593,14 +612,82 @@ class NCClient:
     def download_output_file(self, task_id: int, file_id: int) -> tuple[bytes, str]:
         """Download a task's output file: ``(bytes, content type)``."""
         response = self._call("GET", f"{_API}/task/{int(task_id)}/output-file/{int(file_id)}/download")
-        _expect(response, "output-file")
-        content_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
-        return response.content, content_type
+        return _audio_content(_expect(response, "output-file"))
 
     def assistant_folder_path(self) -> str:
         """Node path of the user's Assistant folder."""
         response = _expect(self._call("GET", f"{_API}/assistant-folder-path"), "assistant-folder-path")
         return _need_str(ocs_object(response), "path")
+
+    # --- core text to speech: OCS envelope ------------------------------------
+
+    def schedule_speech(self, text: str, time_left: float | None = None) -> int:
+        """Schedule the speech for ``text`` and return the task id. Sent exactly once.
+
+        Without the watermark, the spoken sentence "This was generated using Artificial
+        Intelligence", as in the Assistant's own answers to a voice message."""
+        body = {
+            "type": ServerPart.TEXT_TO_SPEECH.value,
+            "appId": config.DIR_NAME,
+            "customId": config.DIR_NAME,
+            "input": {"input": text},
+            "includeWatermark": False,
+        }
+        with plain_http_session(self._design) as once:
+            response = self._call("POST", f"{_TASKS}/schedule", session=once, time_left=time_left, json=body)
+        return _need_int(ocs_object(_expect(response, "schedule")).get("task"), "id")
+
+    def check_speech(self, task_id: int, time_left: float | None = None) -> int | None:
+        """Ask once for the speech: its file id, or None while the task is not finished."""
+        response = self._call("GET", f"{_TASKS}/task/{int(task_id)}", session=self._http(retries=False),
+                              time_left=time_left)
+        task = ocs_object(_expect(response, "task")).get("task")
+        status = task.get("status") if isinstance(task, dict) else None
+        if status in ("STATUS_SCHEDULED", "STATUS_RUNNING"):
+            return None
+        if status == "STATUS_SUCCESSFUL":
+            return _need_int(task.get("output"), "speech")
+        if status in ("STATUS_FAILED", "STATUS_CANCELLED"):
+            raise TaskFailedError(f"text to speech task {task_id}: {status}")
+        raise ProtocolError("the task has no known status")
+
+    def download_task_file(self, task_id: int, file_id: int, time_left: float | None = None) -> tuple[bytes, str]:
+        """Download a file of a core task: ``(bytes, content type)``."""
+        response = self._call("GET", f"{_TASKS}/tasks/{int(task_id)}/file/{int(file_id)}",
+                              session=self._http(retries=False), time_left=time_left)
+        return _audio_content(_expect(response, "task file"))
+
+    def make_speech(self, text: str, cancel: CancelToken) -> tuple[bytes, str]:
+        """Let the server speak ``text``: ``(bytes, content type)``.
+
+        Raises GenerationTimeout after ``speech_timeout_s``, OperationCancelled when
+        ``cancel`` is set, and other NCErrors."""
+        deadline = time.monotonic() + self._design.speech_timeout_s
+
+        def ask(what: str, call: Callable[[float], Any]) -> Any:
+            """Repeat ``call(time left)`` until it returns something."""
+            while True:
+                _raise_if_cancelled(cancel)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise GenerationTimeout(f"{what} did not finish in time")
+                try:
+                    result = call(left)
+                except (NetworkError, ServerError) as exc:
+                    if not self._is_transient(exc):
+                        raise
+                    log.info("%s: %s; trying again", what, exc.detail)
+                    result = None
+                _raise_if_cancelled(cancel)
+                if result is not None:
+                    return result
+                cancel.wait(min(self._design.poll_interval_s, max(0.0, deadline - time.monotonic())))
+
+        _raise_if_cancelled(cancel)
+        task_id = self.schedule_speech(text, self._design.speech_timeout_s)
+        what = f"text to speech task {task_id}"
+        file_id = ask(what, lambda left: self.check_speech(task_id, left))
+        return ask(what, lambda left: self.download_task_file(task_id, file_id, left))
 
     # --- turns --------------------------------------------------------------
 
@@ -611,8 +698,11 @@ class NCClient:
         answer_dir: Path,
         cancel: CancelToken,
         on_uploaded: Callable[[UploadedFile], None],
+        on_answer: AnswerCallback | None = None,
     ) -> TurnResult:
-        """One voice turn: upload, message, generate, poll, transcript, audio, actions."""
+        """One voice turn: upload, message, generate, poll, transcript, audio, actions.
+
+        ``on_answer`` gets the texts before the audio is there."""
         _raise_if_cancelled(cancel)
         suffix = audio_path.suffix.lower().lstrip(".")
         known = {ext: mime for ext, mime in config.AUDIO_FORMAT_FILES.values()}
@@ -633,10 +723,11 @@ class NCClient:
             raise
         except NCError as exc:
             log.warning("no transcript: %s", exc.detail)
-        return self._finish_turn(session_id, task_id, human_id, message, transcript, answer_dir, cancel)
+        return self._finish_turn(session_id, task_id, human_id, message, transcript, answer_dir, cancel, on_answer)
 
     def run_confirmation_turn(
-        self, session_id: int, confirm: bool, answer_dir: Path, cancel: CancelToken
+        self, session_id: int, confirm: bool, answer_dir: Path, cancel: CancelToken,
+        on_answer: AnswerCallback | None = None,
     ) -> TurnResult:
         """Confirm (or reject) the pending actions and wait for the answer."""
         _raise_if_cancelled(cancel)
@@ -644,7 +735,7 @@ class NCClient:
         _raise_if_cancelled(cancel)
         task_id = self.generate(session_id, agency_confirm=1 if confirm else 0)
         message = self.wait_for_generation(task_id, session_id, cancel)
-        return self._finish_turn(session_id, task_id, human_id, message, None, answer_dir, cancel)
+        return self._finish_turn(session_id, task_id, human_id, message, None, answer_dir, cancel, on_answer)
 
     def _finish_turn(
         self,
@@ -655,52 +746,77 @@ class NCClient:
         transcript: str | None,
         answer_dir: Path,
         cancel: CancelToken,
+        on_answer: AnswerCallback | None,
     ) -> TurnResult:
         _raise_if_cancelled(cancel)
-        path, mime = self._fetch_answer_audio(message, answer_dir)
+        text = message.content.strip()
+        if text and on_answer is not None:
+            on_answer(transcript, text)
+        audio = self._fetch_answer_audio(message)
+        _raise_if_cancelled(cancel)
         try:
-            _raise_if_cancelled(cancel)
-            try:
-                actions = self.get_pending_actions(session_id)
-            except AuthError:
-                raise
-            except NCError as exc:
-                log.warning("check_session failed, using the actions of the answer: %s", exc.detail)
-                actions = message.pending_actions or ()
-            _raise_if_cancelled(cancel)  # after a stop nobody would delete the file
-        except BaseException:
-            if path is not None:  # nobody else knows about this file
-                path.unlink(missing_ok=True)
+            actions = self.get_pending_actions(session_id)
+        except AuthError:
             raise
+        except NCError as exc:
+            log.warning("check_session failed, using the actions of the answer: %s", exc.detail)
+            actions = message.pending_actions or ()
+        if audio is None and not actions:
+            audio = self._speak_answer(message.content, cancel)
+        _raise_if_cancelled(cancel)  # after a stop nobody would delete the file
+        path = self._save_answer_audio(audio, answer_dir) if audio is not None else None
         return TurnResult(
             task_id=task_id,
             human_message_id=human_id,
             assistant_message_id=message.id,
             user_transcript=transcript,
-            answer_text=message.content.strip(),
+            answer_text=text,
             answer_audio_path=path,
-            answer_mime=mime,
+            answer_mime=audio[1] if audio is not None and path is not None else None,
             pending_actions=actions,
         )
 
-    def _fetch_answer_audio(self, message: ChatMessage, answer_dir: Path) -> tuple[Path | None, str | None]:
-        """Save the spoken answer (mode 0600). Without it the turn still counts."""
+    @staticmethod
+    def _checked_audio(audio: tuple[bytes, str]) -> tuple[bytes, str]:
+        data, mime = audio
+        if not data or mime in ("application/json", "text/html"):
+            raise ProtocolError(f"the spoken answer is not audio ({mime or 'no type'}, {len(data)} bytes)")
+        return audio
+
+    def _fetch_answer_audio(self, message: ChatMessage) -> tuple[bytes, str] | None:
+        """The spoken answer that came with the message. Without it the turn still counts."""
         audio = next((a for a in message.attachments if a.type == "Audio"), None)
         if audio is None:
-            return None, None
+            return None
         # After a confirmation the audio belongs to a separate text-to-speech task.
         task_id = audio.ocp_task_id if audio.ocp_task_id is not None else message.ocp_task_id
         try:
             if task_id is None:
                 raise ProtocolError("the spoken answer has no task id")
-            data, mime = self.download_output_file(task_id, audio.file_id)
-            if not data or mime in ("application/json", "text/html"):
-                raise ProtocolError(f"the spoken answer is not audio ({mime or 'no type'}, {len(data)} bytes)")
+            return self._checked_audio(self.download_output_file(task_id, audio.file_id))
         except AuthError:
             raise
         except NCError as exc:
             log.warning("no spoken answer: %s", exc.detail)
-            return None, None
+            return None
+
+    def _speak_answer(self, text: str, cancel: CancelToken) -> tuple[bytes, str] | None:
+        """Request the speech for an answer without audio: the server sends none after a
+        confirmation (api-contract.md 5.2). If that fails, the text still counts."""
+        text = speakable(text)
+        if not text:
+            return None
+        try:
+            return self._checked_audio(self.make_speech(text, cancel))
+        except (AuthError, OperationCancelled):
+            raise
+        except NCError as exc:
+            log.warning("cannot speak the answer: %s", exc.detail)
+            return None
+
+    def _save_answer_audio(self, audio: tuple[bytes, str], answer_dir: Path) -> Path | None:
+        """Save the spoken answer (mode 0600), or None if that is impossible."""
+        data, mime = audio
         path = answer_dir / f"{uuid.uuid4().hex}.{config.ANSWER_MIME_EXT.get(mime, 'bin')}"
         try:
             config.ensure_private_dirs(answer_dir)  # a cleaning tool may have removed the cache
@@ -713,8 +829,8 @@ class NCClient:
                 raise
         except OSError as exc:  # for example a full disk: the text still counts
             log.warning("cannot save the spoken answer: %s", exc.strerror)
-            return None, None
-        return path, mime
+            return None
+        return path
 
     # --- WebDAV ---------------------------------------------------------------
 

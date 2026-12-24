@@ -366,8 +366,8 @@ Consequences for a voice client:
 - If the server has `core:contextagent:multimodal-interaction`, the answer after a
   confirmation comes back as **text only, no audio** (no TTS step for that type,
   `ChattyLLMTaskListener.php:369-371`). NC Voice must handle "assistant message without
-  audio" (show the text; optionally speak it via a separate core `core:text2speech` task:
-  core API, **UNVERIFIED** here).
+  audio". It shows the text and requests the speech itself (section 6.1). Seen on a real
+  Nextcloud 35.0.4 server with Assistant 4.3.0.
 - Sending a new **voice** message while actions are pending (with the default
   `agencyConfirm=0`) schedules an audio agency task with `confirmation: 0`, which rejects
   the pending actions and treats the new audio as the next input (`ChatService.php:787-796`;
@@ -401,6 +401,42 @@ Do **not** use `api/v1/file/{fileId}/display` for the answer: it only finds file
 user's own storage that the user owns (`AssistantService.php:714-725`), and the spoken
 answer is a task output file kept outside the user's storage (section 8.2). The `display`
 route works for the user's uploaded recording.
+
+### 6.1 Request the speech for an answer without audio
+
+Core's public task API. Checked against a real Nextcloud 35.0.4 server and its
+`core/Controller/TaskProcessingApiController.php`. All JSON answers have the OCS envelope.
+
+1. `POST /ocs/v2.php/taskprocessing/schedule` (`schedule()`)
+
+   ```json
+   {"type": "core:text2speech", "appId": "nc-voice", "customId": "nc-voice",
+    "input": {"input": "<text>"}, "includeWatermark": false}
+   ```
+
+   200 -> `ocs.data.task.id`. Errors have `ocs.data.message`: 412 no provider for this task
+   type, 400 invalid input. At most 20 calls in 120 seconds per user (`UserRateLimit`), then 429.
+   **Never repeat this call**: each one schedules a new task.
+2. `GET /ocs/v2.php/taskprocessing/task/{id}` -> `ocs.data.task.status`: `STATUS_SCHEDULED`,
+   `STATUS_RUNNING`, `STATUS_SUCCESSFUL`, `STATUS_FAILED` or `STATUS_CANCELLED` (names, not the
+   numbers of section 0.4). `ocs.data.task.output` is `null`, and `{"speech": <file id>}` when
+   successful. 404 for an unknown task.
+3. `GET /ocs/v2.php/taskprocessing/tasks/{taskId}/file/{fileId}` -> raw bytes with the real
+   `Content-Type`, for example `audio/mpeg`. 404 if the file does not belong to the task.
+
+`includeWatermark` defaults to `true`. Then the speech provider adds the spoken sentence "This
+was generated using Artificial Intelligence." and marks the file
+(`integration_openai/lib/TaskProcessing/TextToSpeechProvider.php`). The Assistant is not
+consistent here:
+
+- Answers to a voice message: `false` (`ContextAgentAudioInteractionProvider.php:175-178`,
+  `AudioToAudioChatProvider.php:162-165`).
+- Its own speech after a confirmation: not set, so `true` (`ChattyLLMTaskListener.php`,
+  `runTtsTask`). That code does not run for the multimodal agent.
+
+NC Voice sends `false`, so that all answers of one conversation sound the same.
+
+The speech is a task output like the one in section 8.2: the app cannot delete it over WebDAV.
 
 ---
 
@@ -589,6 +625,7 @@ For each turn:
      use its `sessionAgencyPendingActions` (the 200 body's copy can be stale, section 4.3).
      If it is a non-empty list: go to section 5.2 (ask yes/no; send
      empty human message; `generate?sessionId=S&agencyConfirm=1|0`; poll; play audio if any).
+   - Text, but no audio and no pending actions: request the speech (section 6.1).
 10. Optional: `GET B/apps/assistant/chat/sessions/S/messages/H` -> `content` = the user's transcript.
 11. Listen again and go back to step 5.
 

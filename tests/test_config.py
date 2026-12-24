@@ -25,7 +25,8 @@ def test_values_of_the_architecture():
     assert config.CONVERSATION == t.ConversationDesign(60_000, "NC Voice %Y-%m-%d %H:%M")
     assert config.NETWORK == t.NetworkDesign(
         "NC Voice (Linux)", 10.0, 30.0, 120.0, 2.0, 600.0, 2.0, 1200.0, 10.0, 3, 3, 2, 2, 0.5,
-        (502, 503, 504), ("GET", "HEAD", "PROPFIND", "DELETE", "OPTIONS", "SEARCH"), 5.0, 600.0, 120.0, 5.0)
+        (502, 503, 504), ("GET", "HEAD", "PROPFIND", "DELETE", "OPTIONS", "SEARCH"), 5.0, 600.0, 120.0, 30.0, 5.0)
+    assert config.SPEECH_MAX_CHARS == 4000
     assert config.RETENTION == t.RetentionDesign(172_800, 1_800, "nc-voice-", 14_400)
     assert config.WAKE_WORD.grammar == ("hey next cloud", "[unk]")
     assert config.WAKE_WORD.phrase == ("hey", "next", "cloud")

@@ -45,6 +45,18 @@ def test_result_is_delivered_on_the_main_thread(worker):
     assert seen["callback"] is threading.main_thread()
 
 
+def test_posted_calls_run_on_the_main_thread_before_the_result(worker):
+    seen = []
+
+    def job():
+        worker.post(lambda: seen.append(("posted", threading.current_thread())))
+        return "result"
+
+    worker.submit(job, lambda r: seen.append(r), seen.append)
+    run_loop(lambda: "result" in seen)
+    assert seen == [("posted", threading.main_thread()), "result"]
+
+
 def test_exception_is_delivered_on_the_main_thread(worker):
     seen = []
     error = ValueError("boom")

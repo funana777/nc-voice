@@ -542,3 +542,37 @@ def test_readme_links_and_commands_exist() -> None:
     for block in re.findall(r"^ *```bash\n(.*?)^ *```$", text, re.M | re.S):
         assert len(block.strip().splitlines()) == 1, block
     assert "not affiliated with or endorsed by Nextcloud GmbH" in text
+
+
+def test_readme_download_errors_lead_to_the_right_step() -> None:
+    text = (ROOT / "README.md").read_text()
+    rows = [line for line in text.splitlines() if line.startswith("|")]
+
+    def advice(message: str) -> str:
+        [row] = [line for line in rows if message in line.split("|")[1]]
+        return row.split("|")[2]
+
+    assert "step 4" in advice("already exists")
+    assert "internet" in advice("Could not resolve host")
+    assert "#the-download-asks-for-a-login" in advice("Username for")
+    assert not any("`fatal:`" in line.split("|")[1] for line in rows)  # says nothing about the cause
+
+
+def test_readme_github_login_explains_the_code() -> None:
+    text = (ROOT / "README.md").read_text()
+    login = text[text.index("gh auth login"):text.index("gh repo clone")]
+    steps = ["code", "Ctrl+Shift+C", "**Enter**", "browser", "Authorize", "Logged in as"]
+    assert [login.index(step) for step in steps] == sorted(login.index(step) for step in steps)
+
+
+def test_readme_status_matches_the_tests() -> None:
+    text = (ROOT / "README.md").read_text()
+    status = text[text.index("**Status:"):text.index("## What you need")]
+    assert "only been tested with a fake server" not in status
+    assert "real test server" in status and "real microphone" in status
+
+
+def test_readme_says_what_the_idle_screen_does() -> None:
+    text = (ROOT / "README.md").read_text()
+    [row] = [line for line in text.splitlines() if line.startswith('| "Hey Nextcloud" does nothing')]
+    assert "Screen Blank" in row

@@ -19,6 +19,8 @@ from . import config
 from .cleanup import Ledger
 from .conversation import Conversation
 from .types import (
+    AnswerCallback,
+    AnswerReceived,
     AssistantBackend,
     AssistantDisabledError,
     AudioBackend,
@@ -450,7 +452,8 @@ class Controller:
             if backend is None or account is None:
                 raise NotLoggedInError("no account")
             return backend.run_voice_turn(session_id, path, self._answers_dir, cancel,
-                                          lambda uploaded: self._on_uploaded(account, uploaded, path))
+                                          lambda uploaded: self._on_uploaded(account, uploaded, path),
+                                          self._answer_callback(token))
 
         self._submit(job, lambda result: TurnDone(token, result),
                      lambda error: TurnFailed(token, error), recording=path)
@@ -461,9 +464,15 @@ class Controller:
         def job(cancel: threading.Event) -> TurnResult:
             if backend is None:
                 raise NotLoggedInError("no account")
-            return backend.run_confirmation_turn(session_id, confirm, self._answers_dir, cancel)
+            return backend.run_confirmation_turn(session_id, confirm, self._answers_dir, cancel,
+                                                 self._answer_callback(token))
 
         self._submit(job, lambda result: TurnDone(token, result), lambda error: TurnFailed(token, error))
+
+    def _answer_callback(self, token: int) -> AnswerCallback:
+        """Called on a WORKER THREAD: shows the text while the turn still waits for the speech."""
+        return lambda transcript, text: self._runner.post(
+            lambda: self.handle(AnswerReceived(token, transcript, text)))
 
     def _on_uploaded(self, account: tuple[str, str], uploaded: UploadedFile, recording: Path) -> None:
         """WORKER THREAD. Remember the upload so that it is deleted after 48 h. The local

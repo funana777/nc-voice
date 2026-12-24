@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import pytest
 from urllib3.exceptions import ProtocolError as ConnectionBroken
 
-from fake_server import API, CHAT, MP3, FakeNextcloud
+from fake_server import API, CHAT, MP3, SPEECH, TASKS, FakeNextcloud
 
 from nc_voice import api, config
 from nc_voice.api import NCClient, make_http_session, normalise_server, request
@@ -540,6 +540,26 @@ def test_slow_task_does_not_count_as_undelivered(nc, monkeypatch):
     assert client.wait_for_generation(task, session, threading.Event()).content
 
 
+def test_network_loss_after_the_task_finished_is_waited_out(nc, monkeypatch):
+    """A failed poll does not say that the answer is still missing."""
+    client = make_client(nc, undelivered_answer_wait_s=0.1)
+    task, session = start_task(nc, client)
+    real, polls, nc.polls_before_done = client.check_generation, [], 0
+    online_at = time.monotonic() + 0.4
+
+    def check(*args):
+        polls.append(args)
+        if len(polls) == 1:
+            return 3
+        if time.monotonic() < online_at:
+            raise NetworkError("offline")
+        return real(*args)
+
+    monkeypatch.setattr(client, "check_generation", check)
+    assert client.wait_for_generation(task, session, threading.Event()).content
+    assert len(polls) > 2
+
+
 def test_cancel_interrupts_the_wait_between_polls(nc):
     nc.polls_before_done = 10_000
     client = make_client(nc, poll_interval_s=30.0, generation_timeout_s=60.0)
@@ -617,11 +637,174 @@ def test_reject_sends_zero(nc, client, tmp_path):
     assert nc.sent("GET", "/generate")[0].path.endswith("agencyConfirm=0")
 
 
-def test_confirmation_with_a_text_only_answer(nc, client, tmp_path):
-    nc.turn_script = [{"answer": "Done.", "audio": None}]
-    session = client.create_session(None)
-    result = client.run_confirmation_turn(session, False, tmp_path, threading.Event())
+# --- speech for an answer without audio ----------------------------------------------------------
+
+
+@pytest.fixture
+def confirm(nc, client, tmp_path):
+    """Run a confirmation turn whose answer has no audio, like the real server's."""
+
+    def run(answer="**Done.** See [Files](https://cloud.example.com/f/1) 🎉", client=client, cancel=None, **turn):
+        nc.turn_script = [{"answer": answer, "audio": None, **turn}]
+        session = client.create_session(None)
+        nc.sessions[session]["pending"] = [ACTION]
+        return client.run_confirmation_turn(session, True, tmp_path / "answers", cancel or threading.Event())
+
+    run.answers = tmp_path / "answers"
+    return run
+
+
+def test_confirmation_without_audio_is_spoken(nc, confirm):
+    result = confirm()
+    assert result.answer_audio_path.read_bytes() == SPEECH
+    assert (result.answer_audio_path.suffix, result.answer_mime) == (".mp3", "audio/mpeg")
+    assert stat.S_IMODE(result.answer_audio_path.stat().st_mode) == 0o600
+    assert result.answer_text.startswith("**Done.**")  # the window cleans it
+    [schedule] = nc.sent("POST", f"{TASKS}/schedule")
+    assert json.loads(schedule.body) == {
+        "type": "core:text2speech", "appId": "nc-voice", "customId": "nc-voice",
+        "input": {"input": "Done. See Files (link)"}, "includeWatermark": False,
+    }
+    assert len(nc.sent("GET", f"{TASKS}/task/")) == 3  # scheduled, running, successful
+
+
+def test_voice_answer_whose_audio_is_lost_is_spoken(nc, voice_turn):
+    nc.fail_next[f"{API}/task/"] = 404
+    assert voice_turn().answer_audio_path.read_bytes() == SPEECH
+
+
+@pytest.mark.parametrize("audio", [None, MP3])
+def test_the_text_is_delivered_before_the_audio(nc, client, recording, tmp_path, audio):
+    nc.turn_script = [{"answer": " Yes. ", "audio": audio}, {"answer": "Done.", "audio": audio},
+                      {"answer": "", "pending_actions": [ACTION]}]
+    session, answers, stop = client.create_session(None), [], threading.Event()
+
+    def on_answer(*texts):
+        assert nc.sent("GET", "/download") == nc.sent("POST", TASKS) == []
+        answers.append(texts)
+        nc.requests.clear()
+
+    def voice_turn():
+        return client.run_voice_turn(session, recording, tmp_path, stop, lambda _f: None, on_answer)
+
+    voice_turn()
+    nc.requests.clear()
+    nc.sessions[session]["pending"] = [ACTION]
+    client.run_confirmation_turn(session, True, tmp_path, stop, on_answer)
+    voice_turn()  # without text there is nothing to show yet
+    assert answers == [("What is on my calendar?", "Yes."), (None, "Done.")]
+
+
+@pytest.mark.parametrize("turn", [
+    {"answer": "Shall I?", "pending_actions": [ACTION]}, {"answer": ""}, {"answer": "🎉"}, {"audio": MP3},
+], ids=["pending", "empty", "nothing-to-say", "has-audio"])
+def test_no_speech_is_requested_without_need(nc, confirm, turn):
+    confirm(**turn)
+    assert nc.sent("POST", TASKS) == []
+
+
+def break_schedule(nc):
+    nc.fail_next[f"{TASKS}/schedule"] = 503
+
+
+def break_provider(nc):
+    nc.task_types.discard("core:text2speech")
+
+
+def break_task(nc):
+    nc.speech_status = "STATUS_FAILED"
+
+
+def break_cancelled(nc):
+    nc.speech_status = "STATUS_CANCELLED"
+
+
+def break_poll(nc):
+    nc.fail_next[f"{TASKS}/task/"] = 500
+
+
+def break_download(nc):
+    nc.fail_next[f"{TASKS}/tasks/"] = 404
+
+
+def break_empty(nc):
+    nc.speech = (b"", "audio/mpeg")
+
+
+@pytest.mark.parametrize("damage", [
+    break_schedule, break_provider, break_task, break_cancelled, break_poll, break_download, break_empty])
+def test_failed_speech_leaves_the_text(nc, confirm, damage):
+    damage(nc)
+    result = confirm("Done.")
     assert (result.answer_text, result.answer_audio_path, result.answer_mime) == ("Done.", None, None)
+    assert len(nc.sent("POST", f"{TASKS}/schedule")) == 1  # never repeated
+    assert not confirm.answers.exists() or list(confirm.answers.iterdir()) == []
+
+
+def test_schedule_is_sent_once_when_its_answer_is_lost(nc, client, confirm, monkeypatch):
+    """The server may have the task already."""
+    sent = []
+    real = client._call
+
+    def lose_answer(method, path, **kw):
+        response = real(method, path, **kw)
+        if path.endswith("/schedule"):
+            sent.append(kw["session"].adapters["http://"].max_retries.total)
+            raise NetworkError("connection lost")
+        return response
+
+    monkeypatch.setattr(client, "_call", lose_answer)
+    assert confirm("Done.").answer_audio_path is None
+    assert sent == [0] and len(nc.sent("POST", f"{TASKS}/schedule")) == 1
+
+
+def test_speech_survives_gateway_errors_while_waiting(nc, confirm):
+    nc.fail_next.update({f"{TASKS}/task/": [502, 429], f"{TASKS}/tasks/": 503})
+    assert confirm("Done.").answer_audio_path.read_bytes() == SPEECH
+
+
+def test_refused_login_during_speech_is_an_auth_error(nc, confirm):
+    for route in ("schedule", "task/", "tasks/"):
+        nc.fail_next[f"{TASKS}/{route}"] = 401
+        with pytest.raises(AuthError):
+            confirm("Done.")
+
+
+def test_speech_that_takes_too_long_leaves_the_text(nc, confirm):
+    nc.speech_status = "STATUS_RUNNING"
+    started = time.monotonic()
+    result = confirm("Done.", client=make_client(nc, speech_timeout_s=0.3))
+    assert (result.answer_text, result.answer_audio_path) == ("Done.", None)
+    assert 0.3 <= time.monotonic() - started < 3
+
+
+def test_unresponsive_server_does_not_extend_the_speech_limit(nc, client, monkeypatch):
+    timeouts = []
+    real = api.request
+
+    def spy(*args, timeout, **kw):
+        timeouts.append(timeout)
+        return real(*args, timeout=timeout, **kw)
+
+    monkeypatch.setattr(api, "request", spy)
+    make_client(nc, speech_timeout_s=1.0).make_speech("Done.", threading.Event())
+    assert len(timeouts) >= 3 and all(max(timeout) <= 1.0 for timeout in timeouts)
+
+
+def test_speech_can_be_cancelled(nc, confirm):
+    nc.speech_status = "STATUS_RUNNING"
+    cancel = threading.Event()
+    timer = threading.Timer(0.3, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    with pytest.raises(OperationCancelled):
+        confirm("Done.", client=make_client(nc, poll_interval_s=60.0, speech_timeout_s=60.0), cancel=cancel)
+    timer.join()
+    assert time.monotonic() - started < 5
+    assert not confirm.answers.exists() or list(confirm.answers.iterdir()) == []
+
+
+# --- parts of a turn that may fail ------------------------------------------------------------
 
 
 def test_check_session_failure_falls_back_to_the_answer(nc, voice_turn):
@@ -646,6 +829,7 @@ def test_missing_transcript_is_not_fatal(nc, voice_turn):
 @pytest.mark.parametrize("status", [404, 500])
 def test_failed_download_is_not_fatal(nc, voice_turn, status):
     nc.fail_next[f"{API}/task/"] = status
+    break_task(nc)  # and it cannot be spoken again
     result = voice_turn()
     assert result.answer_text and result.answer_audio_path is None and result.answer_mime is None
 
@@ -659,6 +843,7 @@ def test_failed_download_is_not_fatal(nc, voice_turn, status):
 )
 def test_answer_file_type(nc, voice_turn, data, mime, suffix):
     nc.turn_script = [{"audio": data, "audio_mime": mime}]
+    break_task(nc)
     path = voice_turn().answer_audio_path
     assert (path.suffix if path else None) == suffix
 
@@ -699,6 +884,7 @@ def test_answer_that_cannot_be_saved_is_still_shown(nc, voice_turn):
     voice_turn.answers.write_text("not a folder")
     result = voice_turn()
     assert result.answer_text == "You have two meetings." and result.answer_audio_path is None
+    assert nc.sent("POST", TASKS) == []  # new speech could not be saved either
 
 
 def test_answer_file_is_removed_when_the_turn_was_stopped_meanwhile(nc, client, voice_turn, monkeypatch):

@@ -53,6 +53,10 @@ class Worker:
         except RuntimeError as exc:  # already shut down
             run_on_main(on_error, exc)
 
+    def post(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` on the main loop, before the result of the job that calls this."""
+        run_on_main(fn)
+
     def shutdown(self) -> None:
         """Drop queued jobs and do not wait for running ones."""
         self._executor.shutdown(wait=False, cancel_futures=True)

@@ -196,6 +196,17 @@ def test_transcript_shows_plain_text_and_is_cleared_by_a_new_conversation(ui):
     assert "<b>Yes</b>" not in shown_texts(ui.window)
 
 
+def test_answers_are_shown_without_markdown(ui):
+    present(ui.window)
+    ui.window.conversation_started(StartSource.HOTKEY)
+    ui.window.user_text("Say **hi**")
+    ui.window.assistant_text("**Documents** & `<i>x</i>`: [open](https://cloud.example.com/f/1)")
+    iterate(timeout=0.05)
+    texts = shown_texts(ui.window)
+    assert "Documents & <i>x</i>: open (https://cloud.example.com/f/1)" in texts
+    assert "Say **hi**" in texts  # the user's own words stay
+
+
 def test_newest_message_is_scrolled_into_view(ui):
     from gi.repository import Gtk
 
@@ -234,6 +245,13 @@ def test_confirmation_shows_what_will_happen(ui):
     assert ui.log == [("confirm", False), ("confirm", True)]
     ui.window.confirmation_hidden()
     assert "Send Talk message" not in shown_texts(ui.window)
+
+
+def test_raw_tool_name_is_readable(ui):
+    present(ui.window)
+    ui.window.confirmation_requested("Confirm?", (PendingAction("create_public_sharing_link", None, {}, {}),))
+    iterate(timeout=0.05)
+    assert "Create public sharing link" in shown_texts(ui.window)
 
 
 def test_confirm_action_only_while_asked(ui):

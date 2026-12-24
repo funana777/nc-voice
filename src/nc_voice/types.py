@@ -262,6 +262,7 @@ class NetworkDesign:
     retry_after_max_s: float  # longest wait for a server's Retry-After (it cannot be cancelled)
     server_check_max_age_s: float  # re-check server parts after this
     undelivered_answer_wait_s: float  # the task is done, but its answer does not arrive
+    speech_timeout_s: float  # making an answer audible that came without audio; then only its text
     revoke_timeout_s: float  # logging out does not wait longer for the server
 
 
@@ -384,7 +385,7 @@ class Attachment:
 class PendingAction:
     """One item of sessionAgencyPendingActions (api-contract.md 5.1)."""
 
-    name: str  # human readable title when the server knows one
+    name: str  # as received: a readable title, or a raw tool name (see plaintext.action_title)
     icon: str | None
     args: dict[str, Any]
     raw: dict[str, Any]  # the full object as received
@@ -625,6 +626,15 @@ class RecordingFinished:
 
 
 @dataclass(frozen=True)
+class AnswerReceived:
+    """The answer text of the running turn, before its speech is there. TurnDone follows."""
+
+    token: int
+    user_transcript: str | None
+    answer_text: str  # not empty
+
+
+@dataclass(frozen=True)
 class TurnDone:
     token: int
     result: TurnResult
@@ -657,7 +667,7 @@ class TimerFired:
 
 Event = Union[
     Toggle, Start, Stop, PrepareDone, PrepareFailed, SpeechStarted, RecordingFinished,
-    TurnDone, TurnFailed, PlaybackFinished, ConfirmChoice, TimerFired,
+    AnswerReceived, TurnDone, TurnFailed, PlaybackFinished, ConfirmChoice, TimerFired,
 ]
 
 
@@ -828,6 +838,9 @@ class AudioBackend(Protocol):
         """Release everything (app quit)."""
 
 
+AnswerCallback = Callable[[Union[str, None], str], None]  # user transcript, answer text
+
+
 class AssistantBackend(Protocol):
     """Implemented by api.NCClient (WP2). BLOCKING: call from worker threads only."""
 
@@ -842,10 +855,13 @@ class AssistantBackend(Protocol):
         answer_dir: Path,
         cancel: CancelToken,
         on_uploaded: Callable[[UploadedFile], None],
+        on_answer: AnswerCallback | None = None,
     ) -> TurnResult:
         """Upload, add message, generate, poll, fetch transcript, download audio.
         ``on_uploaded`` is called from the worker thread right after the upload
         succeeded (so the file is tracked for cleanup even if later steps fail).
+        ``on_answer`` is called from the worker thread as soon as there is an answer text,
+        because its speech can take much longer.
         Raises NCError subclasses; OperationCancelled when ``cancel`` is set."""
 
     def run_confirmation_turn(
@@ -854,6 +870,7 @@ class AssistantBackend(Protocol):
         confirm: bool,
         answer_dir: Path,
         cancel: CancelToken,
+        on_answer: AnswerCallback | None = None,
     ) -> TurnResult: ...
 
 
@@ -887,6 +904,10 @@ class TaskRunner(Protocol):
     ) -> None:
         """Run ``fn`` off the main thread; deliver the result or exception
         on the main thread (GLib.idle_add)."""
+
+    def post(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` on the main thread. For a running job: ``fn`` runs before the
+        result of the job is delivered."""
 
 
 class Scheduler(Protocol):

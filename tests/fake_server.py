@@ -35,7 +35,9 @@ from nc_voice import config
 from nc_voice.types import Credentials
 
 MP3 = b"ID3\x04fake mp3 answer"
+SPEECH = b"ID3\x04fake mp3 speech of a core task"
 CHAT = "/ocs/v2.php/apps/assistant/chat"
+TASKS = "/ocs/v2.php/taskprocessing"
 API = "/ocs/v2.php/apps/assistant/api/v1"
 DAV = "/remote.php/dav"
 
@@ -104,6 +106,10 @@ class FakeNextcloud:
         self.messages: dict[int, dict[str, Any]] = {}
         self.tasks: dict[int, dict[str, Any]] = {}
         self.outputs: dict[tuple[int, int], tuple[bytes, str]] = {}
+        # Core text to speech, asked for with POST taskprocessing/schedule.
+        self.speech_tasks: dict[int, dict[str, Any]] = {}
+        self.speech_status = "STATUS_SUCCESSFUL"  # how it ends; STATUS_RUNNING = never
+        self.speech: tuple[bytes, str] = (SPEECH, "audio/mpeg")
         self.poll_token: str | None = None
         self.login_done = False  # the app password was handed out
         self.revoked = False
@@ -287,6 +293,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._ocs(200, {"id": nc.user_id, "display-name": "Alice"})
         if key == ("GET", "/ocs/v2.php/taskprocessing/tasktypes"):
             return self._ocs(200, {"types": {t: {"name": t} for t in sorted(nc.task_types)} or []})
+        if self.route.startswith(TASKS + "/"):
+            return self._task_route()
         if key == ("DELETE", "/ocs/v2.php/core/apppassword"):
             nc.revoked = True
             return self._ocs(200, [])
@@ -322,6 +330,49 @@ class _Handler(BaseHTTPRequestHandler):
             if output is None:
                 return self._ocs(404, "")
             return self._reply(200, output[0], output[1])
+        self._ocs(404, [])
+
+    def _task_route(self) -> None:
+        """Core text to speech. The answers were compared with a Nextcloud 35.0.4 server."""
+        nc = self.nc
+        if (self.command, self.route) == ("POST", f"{TASKS}/schedule"):
+            body = self._json()
+            if body.get("type") not in nc.task_types:
+                return self._ocs(412, {"message": "No task processing provider is installed that can handle this "
+                                                  f"task type: {body.get('type')}"})
+            if not isinstance(body.get("input"), dict) or "input" not in body["input"]:
+                return self._ocs(400, {"message": 'Missing key: "input"'})
+            now = int(time.time())
+            task = {
+                "id": nc.next_id(), "type": body["type"], "lastUpdated": now, "status": "STATUS_SCHEDULED",
+                "userId": nc.user_id, "appId": body["appId"], "input": {"voice": "en", "speed": 1, **body["input"]},
+                "output": None, "customId": body.get("customId", ""), "completionExpectedAt": now + 28,
+                "progress": None, "scheduledAt": now, "startedAt": None, "endedAt": None, "allowCleanup": True,
+                "includeWatermark": body.get("includeWatermark", True), "userFacingErrorMessage": None,
+                "preferStreaming": False,
+            }
+            nc.speech_tasks[task["id"]] = {"task": task, "polls": 0}
+            return self._ocs(200, {"task": task})
+        match = re.fullmatch(TASKS + r"/task/(\d+)", self.route)
+        if match and self.command == "GET":
+            entry = nc.speech_tasks.get(int(match[1]))
+            if entry is None:
+                return self._ocs(404, {"message": "Task not found"})
+            task = entry["task"]
+            if entry["polls"] < nc.polls_before_done:
+                entry["polls"] += 1
+                task["status"] = "STATUS_SCHEDULED" if entry["polls"] == 1 else "STATUS_RUNNING"
+            elif task["status"] != nc.speech_status:
+                task["status"] = nc.speech_status
+                if nc.speech_status == "STATUS_SUCCESSFUL":
+                    task["output"] = {"speech": nc.next_id()}
+            return self._ocs(200, {"task": task})
+        match = re.fullmatch(TASKS + r"/tasks/(\d+)/file/(\d+)", self.route)
+        if match and self.command == "GET":
+            entry = nc.speech_tasks.get(int(match[1]))
+            if entry is None or (entry["task"]["output"] or {}).get("speech") != int(match[2]):
+                return self._ocs(404, {"message": "Not found"})
+            return self._reply(200, *nc.speech, Content_Disposition='attachment; filename="1798149632-26904.mp3"')
         self._ocs(404, [])
 
     def _upload(self) -> None:

@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Sequence
 
 from . import config
+from .plaintext import action_title
 from .types import (
+    AnswerReceived,
     AppError,
     CancelNetwork,
     CancelRecording,
@@ -61,13 +63,13 @@ from .types import (
 
 _TOKEN_EVENTS = (
     PrepareDone, PrepareFailed, SpeechStarted, RecordingFinished,
-    TurnDone, TurnFailed, PlaybackFinished, TimerFired,
+    AnswerReceived, TurnDone, TurnFailed, PlaybackFinished, TimerFired,
 )
 
 
 def confirmation_prompt(actions: Sequence[PendingAction]) -> str:
     """The question shown before the Assistant runs ``actions``."""
-    names = (action.name.strip() or config.CONFIRM_ACTION_FALLBACK for action in actions)
+    names = (action_title(action.name) for action in actions)
     return config.CONFIRM_PROMPT.format(actions="; ".join(names))
 
 
@@ -80,6 +82,7 @@ class Conversation:
         self._token = 0
         self._session_id: int | None = None
         self._voice_turn = True  # False while a confirmation turn is running
+        self._answer_shown = False  # of the running turn: its text came before its speech
         self._pending: tuple[PendingAction, ...] = ()  # shown after the answer was spoken
 
     @property
@@ -121,6 +124,8 @@ class Conversation:
                 return [SetStage(Stage.LISTENING, speech_detected=True)]
             case ConvState.LISTENING, RecordingFinished():
                 return self._recording_finished(event.result, event.path)
+            case ConvState.THINKING, AnswerReceived():
+                return self._show_answer(event.user_transcript, event.answer_text)
             case ConvState.THINKING, TurnDone():
                 return self._turn_done(event.result)
             case ConvState.THINKING, TurnFailed():
@@ -179,7 +184,7 @@ class Conversation:
             ConvState.SPEAKING: [StopPlayback()],
             ConvState.CONFIRMING: [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()],
         }[self._state]
-        if self._state is ConvState.THINKING and not self._voice_turn:
+        if self._state is ConvState.THINKING and not self._voice_turn and not self._answer_shown:
             # The server may already have the confirmation, and it cannot be taken back.
             cancel.append(ShowAssistantText(config.TEXT_CONFIRMED_ACTION))
         self._next_token()
@@ -202,18 +207,27 @@ class Conversation:
         assert self._session_id is not None
         self._state = ConvState.THINKING
         self._voice_turn = True
+        self._answer_shown = False
         return [
             PlayEarcon(Earcon.GOT_IT),
             SetStage(Stage.THINKING),
             SubmitTurn(token, self._session_id, path),
         ]
 
-    def _turn_done(self, result: TurnResult) -> list[Effect]:
+    def _show_answer(self, transcript: str | None, text: str) -> list[Effect]:
+        """The texts of a turn, once: with AnswerReceived, else with TurnDone."""
+        if self._answer_shown:
+            return []
+        self._answer_shown = True
         effects: list[Effect] = []
         if self._voice_turn:
-            effects.append(ShowUserText(result.user_transcript or config.TEXT_VOICE_MESSAGE))
-        if result.answer_text:
-            effects.append(ShowAssistantText(result.answer_text))
+            effects.append(ShowUserText(transcript or config.TEXT_VOICE_MESSAGE))
+        if text:
+            effects.append(ShowAssistantText(text))
+        return effects
+
+    def _turn_done(self, result: TurnResult) -> list[Effect]:
+        effects = self._show_answer(result.user_transcript, result.answer_text)
         if result.answer_audio_path is not None:
             self._state = ConvState.SPEAKING
             self._pending = tuple(result.pending_actions)
@@ -248,6 +262,7 @@ class Conversation:
         assert self._session_id is not None
         self._state = ConvState.THINKING
         self._voice_turn = False
+        self._answer_shown = False
         return [
             *effects,
             SetStage(Stage.THINKING),

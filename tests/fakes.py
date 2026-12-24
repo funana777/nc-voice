@@ -42,18 +42,30 @@ class ImmediateRunner:
         else:
             on_done(result)
 
+    def post(self, fn: Callable[[], None]) -> None:
+        fn()
+
 
 class DeferredRunner:
     """TaskRunner that queues jobs until run_next() / run_all()."""
 
     def __init__(self) -> None:
         self.jobs: deque[tuple[Callable, Callable, Callable]] = deque()
+        self._posted: deque[Callable[[], None]] = deque()
         self.submitted = 0
 
     def submit(self, fn: Callable[[], Any], on_done: Callable[[Any], None],
                on_error: Callable[[BaseException], None]) -> None:
         self.submitted += 1
         self.jobs.append((fn, on_done, on_error))
+
+    def post(self, fn: Callable[[], None]) -> None:
+        self._posted.append(fn)
+
+    def deliver_posts(self) -> None:
+        """Run what jobs have posted. Happens by itself before a result is delivered."""
+        while self._posted:
+            self._posted.popleft()()
 
     @property
     def pending(self) -> int:
@@ -69,9 +81,15 @@ class DeferredRunner:
         try:
             result = fn()
         except BaseException as exc:  # noqa: BLE001
-            error = exc
-            return lambda: on_error(error)
-        return lambda: on_done(result)
+            callback, outcome = on_error, exc
+        else:
+            callback, outcome = on_done, result
+
+        def deliver() -> None:
+            self.deliver_posts()
+            callback(outcome)
+
+        return deliver
 
     def run_all(self, limit: int = 100) -> None:
         """Run jobs, including new ones they cause, until none are left."""
@@ -292,7 +310,7 @@ class FakeAssistantBackend:
         return session_id
 
     def run_voice_turn(self, session_id: int, audio_path: Path, answer_dir: Path, cancel: Any,
-                       on_uploaded: Callable[[UploadedFile], None]) -> TurnResult:
+                       on_uploaded: Callable[[UploadedFile], None], on_answer: Any = None) -> TurnResult:
         self.calls.append(("run_voice_turn", session_id, audio_path))
         self.cancel_tokens.append(cancel)
         if cancel.is_set():
@@ -303,15 +321,21 @@ class FakeAssistantBackend:
         file_id = self.next_file_id
         self.next_file_id += 1
         on_uploaded(UploadedFile(file_id, f"/alice/files/Assistant/{audio_path.name}", time.time()))
-        return self._finish(self.voice_turns, answer_dir)
+        return self._answer(self._finish(self.voice_turns, answer_dir), on_answer)
 
     def run_confirmation_turn(self, session_id: int, confirm: bool, answer_dir: Path,
-                              cancel: Any) -> TurnResult:
+                              cancel: Any, on_answer: Any = None) -> TurnResult:
         self.calls.append(("run_confirmation_turn", session_id, confirm))
         self.cancel_tokens.append(cancel)
         if cancel.is_set():
             raise OperationCancelled("cancelled")
-        return self._finish(self.confirmation_turns, answer_dir)
+        return self._answer(self._finish(self.confirmation_turns, answer_dir), on_answer)
+
+    @staticmethod
+    def _answer(result: TurnResult, on_answer: Any) -> TurnResult:
+        if result.answer_text and on_answer is not None:
+            on_answer(result.user_transcript, result.answer_text)
+        return result
 
     def _finish(self, queue: deque, answer_dir: Path) -> TurnResult:
         outcome = queue.popleft() if queue else make_turn_result()
