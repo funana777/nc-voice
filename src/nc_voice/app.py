@@ -169,6 +169,7 @@ class NCVoiceApp(Adw.Application):
         self._screen_lock: ScreenLock | None = None
         self._locked = False  # the GNOME screen lock is on
         self._muted = False  # by the user, until they unmute or quit
+        self._mute_command_at = -config.MUTE_REPEAT_S  # time.monotonic()
         self._login_refused = False  # the window asks for a new login, but the account is kept
         self._keep_screen_on = False  # during a conversation
         self._idle_inhibitor = 0  # 0 also if the desktop does not support it
@@ -248,7 +249,7 @@ class NCVoiceApp(Adw.Application):
         if options.contains("toggle"):
             self._toggle(StartSource.HOTKEY)
         elif options.contains("toggle-mute"):
-            self._toggle_mute()
+            self._mute_command()
         elif not options.contains("background"):
             self.activate()
         return 0
@@ -465,6 +466,14 @@ class NCVoiceApp(Adw.Application):
         self._stage = stage
         self._update_tray()
         self._update_idle_inhibitor()
+
+    def _mute_command(self) -> None:
+        """The GNOME shortcut. Held keys repeat it: that must not open the microphone again."""
+        now = time.monotonic()
+        repeated = now - self._mute_command_at < config.MUTE_REPEAT_S
+        self._mute_command_at = now
+        if not (self._muted and repeated):
+            self._toggle_mute()
 
     def _toggle_mute(self) -> None:
         """Close the microphone for the conversation and the wake word, or allow it again."""

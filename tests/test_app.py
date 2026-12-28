@@ -811,6 +811,22 @@ def test_mute_command_does_not_open_the_window(make_app):
     assert parts.app.do_handle_local_options(options) == 0  # this name is not on the bus: not running
 
 
+def test_held_mute_shortcut_never_ends_with_an_open_microphone(make_app, monkeypatch):
+    from nc_voice import app as app_module
+
+    parts, now = make_app(), [100.0]
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def press(after):
+        now[0] += after
+        parts.app._mute_command()
+        return parts.app._muted
+
+    assert [press(gap) for gap in (0, 0.5, 0.03, 0.03, 0.9)] == [True] * 5
+    assert press(1.5) is False
+    assert press(0.3) is True  # a mute is never ignored
+
+
 def test_mute_is_announced_without_a_tray(make_app):
     parts = make_app()
     parts.action("mute")

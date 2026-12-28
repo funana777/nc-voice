@@ -278,6 +278,7 @@ HOTKEY_ALTERNATIVE = "<Control><Super>space"
 HOTKEY_NAME = "NC Voice: start or stop conversation"
 HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice/"
 
+MUTE_REPEAT_S = 1.0  # GNOME runs a custom shortcut again and again while the keys are held
 MUTE_HOTKEY_DEFAULT = "<Super><Alt>m"
 MUTE_HOTKEY_ALTERNATIVE = "<Control><Super>m"
 MUTE_HOTKEY_NAME = "NC Voice: mute or unmute the microphone"

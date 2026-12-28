@@ -1150,6 +1150,19 @@ def test_unmute_during_a_sound_waits_for_its_end():
     app.speak()
     app.controller.set_muted(True)
     app.controller.set_muted(False)
-    assert not app.audio.mic_open
+    assert not app.audio.mic_open and Stage.MUTED not in app.stages
     app.quiet()
     assert app.audio.mic_open and app.audio.violations == []
+
+
+def test_unmute_plays_the_listening_sound_again():
+    app = App()
+    app.controller._listening_cue = lambda: True
+    app.start()  # the sound is playing
+    app.controller.set_muted(True)
+    app.quiet()
+    assert app.stages[-1] is Stage.MUTED
+    app.controller.set_muted(False)
+    assert app.audio.earcons.count(Earcon.LISTENING) == 2 and not app.audio.mic_open
+    app.quiet()
+    assert app.audio.mic_open

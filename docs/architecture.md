@@ -1188,14 +1188,16 @@ def main(argv: list[str] | None = None) -> int
     present the window if the conversation is now active. If not logged in, present the
     window with the login page.
   - `--background`: do nothing visible.
+  - `--toggle-mute`: like `app.mute`, without showing the window (F19).
   - No option: call `activate()`, which presents the window.
   - GTK has already applied the remote activation token (desktop research: `gtkapplication.c:300-328`).
 - An app-level observer (subclass of ConversationObserver):
   - `conversation_started`: `wake_word.pause()`, present the window, tray item 1 becomes
-    "Stop conversation". `inhibit(window, IDLE)` until `conversation_ended`: GNOME reports a
+    "Stop conversation". `inhibit(window, IDLE)` until `conversation_ended` (not in `Stage.MUTED`): GNOME reports a
     screen that turns off by itself like a lock (F10), and talking does not count as activity.
     Not for the wake word alone: the screen would never turn off.
-  - `stage_changed`: tray state LISTENING → MIC_ON, any other active stage → BUSY.
+  - `stage_changed`: tray state LISTENING → MIC_ON, any other stage while muted → MUTED,
+    any other active stage → BUSY.
   - `confirmation_requested`: if the window is not active, a notification (default action
     `app.show`), withdrawn with `confirmation_hidden`.
   - `conversation_ended`: `controller.when_quiet(...)`, and then `wake_word.resume()` if it is
@@ -1624,4 +1626,6 @@ Notes for parallel work:
   `Controller` throws the recording away, keeps the token, shows `Stage.MUTED` and starts a new
   recording for the same token after unmuting. The screen may turn off while a conversation waits
   like that; the lock then ends it (F10). Mute is not saved: the permanent choice is the wake word
-  switch. `--toggle-mute` never starts the app.
+  switch. `--toggle-mute` never starts the app. A held key must not flip the state back and forth: the
+  window acts once per press of Ctrl+M. GNOME repeats custom shortcuts, so an unmute within
+  `MUTE_REPEAT_S` after the last `--toggle-mute` is ignored; a mute never is.

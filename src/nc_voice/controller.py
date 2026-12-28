@@ -230,15 +230,12 @@ class Controller:
         if muted == self._muted:
             return
         self._muted = muted
-        if not muted:
-            self._open_microphone_if_possible()
-            return
-        if self._recording_token is not None:
+        self._cue_played = False  # a sound from before the mute announces nothing any more
+        if muted and self._recording_token is not None:
             self._wait_for_microphone(self._recording_token)
             self._recording_token = None
             self._audio.cancel_recording()
-        if self._waiting_token is not None:
-            self._notify("stage_changed", Stage.MUTED, False)
+        self._open_microphone_if_possible()
 
     def shutdown(self) -> None:
         """End a running conversation, release the audio devices and delete all local audio."""
@@ -290,8 +287,6 @@ class Controller:
                 self._start_prepare(token)
             case StartRecording(token=token):
                 self._wait_for_microphone(token)
-                if self._muted:
-                    self._notify("stage_changed", Stage.MUTED, False)
                 self._open_microphone_if_possible()
             case CancelRecording():
                 self._waiting_token = self._recording_token = None
@@ -434,7 +429,12 @@ class Controller:
         self._cue_played = False
 
     def _open_microphone_if_possible(self) -> None:
-        if self._waiting_token is None or self._muted or not self.quiet or self._recording is not None:
+        if self._waiting_token is None or not self.quiet:
+            return
+        if self._muted:
+            self._notify("stage_changed", Stage.MUTED, False)
+            return
+        if self._recording is not None:
             return
         if self._listening_cue() and not self._cue_played:
             self._cue_played = True

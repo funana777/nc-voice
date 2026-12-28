@@ -140,6 +140,12 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._stop_action = self._add_action("stop", self._escape)
         self._confirm_action = self._add_action("confirm", self._enter)
         self._confirm_action.set_enabled(False)
+        self._held_keys: set[int] = set()
+        self._keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        self._keys.connect("key-pressed", self._key_pressed)
+        self._keys.connect("key-released", lambda _keys, _val, code, _state: self._held_keys.discard(code))
+        self.add_controller(self._keys)
+        self.connect("notify::is-active", lambda *_args: self._held_keys.clear())
         self.connect("close-request", self._close_requested)
         self.show_conversation()
 
@@ -150,6 +156,16 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self.add_action(action)
         return action
 
+    def _key_pressed(self, _keys: Gtk.EventControllerKey, _val: int, code: int, state: Gdk.ModifierType) -> bool:
+        """Drop the repeats of a held key where each one would mute or unmute again."""
+        if code not in self._held_keys:
+            self._held_keys.add(code)
+            return False
+        return self.page == "conversation" and (
+            bool(state & Gdk.ModifierType.CONTROL_MASK)
+            or self.get_focus() in (self._mute_button, self._unmute_button)
+        )
+
     def _build_header(self) -> Adw.HeaderBar:
         menu = Gio.Menu()
         menu.append("Settings", "app.preferences")
@@ -157,11 +173,12 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._title = Adw.WindowTitle(title=config.APP_NAME)
         header = Adw.HeaderBar(title_widget=self._title)
         self._mute_button = Gtk.ToggleButton(
-            icon_name=f"{config.APP_ID}-muted-symbolic", action_name="app.mute",
+            icon_name=f"{config.APP_ID}-muted-symbolic", action_name="app.mute", focus_on_click=False,
             tooltip_text="Mute microphone (Ctrl+M)",
         )
         self._mute_button.update_property([Gtk.AccessibleProperty.LABEL], ["Mute microphone"])
-        header.pack_start(self._mute_button)
+        # Before the menu button, which keeps the first focus: a second Enter must not mute.
+        header.pack_end(self._mute_button)
         header.pack_end(Gtk.MenuButton(
             icon_name="open-menu-symbolic", menu_model=menu, primary=True,
             tooltip_text="Main menu",
@@ -318,8 +335,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         """Show whether the user muted the microphone."""
         self._muted = muted
         self._refresh()
-        # In a conversation, the stage "Muted" or an opening microphone follows: see _SILENT_STAGES.
-        if self._stage not in (Stage.LISTENING, Stage.MUTED):
+        if self._stage not in (*_SILENT_STAGES, Stage.MUTED):  # the stage "Muted" is announced by itself
             text = "Microphone muted" if muted else "Microphone no longer muted"
             self._say(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)
 

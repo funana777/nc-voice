@@ -195,6 +195,7 @@ Good to know:
 - Without the wake word, the microphone is on only while the window says **Listening**.
 - Locking your screen ends the conversation and closes the microphone.
 - During a conversation, the screen does not turn off by itself.
+  Exception: it can turn off while NC Voice is muted.
 - The app deletes a recording only if its name still contains the long `nc-voice-...` code.
   You may move it or add words to the name. If you remove the code, the file stays.
 - Your app password is in the GNOME keyring, never in a plain file.
