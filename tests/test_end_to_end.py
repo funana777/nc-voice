@@ -34,12 +34,14 @@ from nc_voice.audio import GstAudioBackend  # noqa: E402
 from nc_voice.cleanup import CleanupService, Ledger  # noqa: E402
 from nc_voice.controller import Controller  # noqa: E402
 from nc_voice.conversation import Conversation  # noqa: E402
+from nc_voice.phrases import PhraseCache  # noqa: E402
 from nc_voice.types import (  # noqa: E402
     ConfirmChoice,
     ConvState,
     Earcon,
     EndReason,
     ErrorKind,
+    Phrase,
     PlaybackResult,
     ServerPart,
     Settings,
@@ -121,9 +123,11 @@ class Audio(GstAudioBackend):
                          earcon_sink_desc="fakesink sync=true")
         self.earcons: list[Earcon] = []
         self.playbacks: list[PlaybackResult] = []
+        self.files: list[Path] = []
 
     def play_earcon(self, earcon):
         self.earcons.append(earcon)
+        assert self._player is None, "two sounds at once"
         before = len(self._playing_earcons)
         super().play_earcon(earcon)
         assert self._closed or len(self._playing_earcons) == before + 1, f"{earcon} was not played"
@@ -133,6 +137,8 @@ class Audio(GstAudioBackend):
             self.playbacks.append(result)
             on_done(result)
 
+        self.files.append(path)
+        assert not self._playing_earcons or self.earcons[-1] is Earcon.GOT_IT, "two sounds at once"
         super().play_file(path, done)
 
     @property
@@ -157,18 +163,32 @@ def pump(condition, *checks, timeout: float = 10.0) -> bool:
 class World(RecordingObserver):
     """A logged-in app without its window."""
 
-    def __init__(self, nc: FakeNextcloud, mics: Microphones, *, network=NETWORK, confirm_timeout_ms=20_000):
+    def __init__(self, nc: FakeNextcloud, mics: Microphones, *, network=NETWORK, confirm_timeout_ms=20_000,
+                 long_wait_ms=config.CONVERSATION.long_wait_ms):
         super().__init__()
         self.nc, self.mics, self.audio = nc, mics, Audio()
         self.worker, self.scheduler, self.ledger = Worker(), GLibScheduler(), Ledger()
         self.now = time.time()
         self.cleanup = CleanupService(self.ledger, self.worker, self.scheduler, clock=lambda: self.now)
-        design = dataclasses.replace(config.CONVERSATION, confirm_timeout_ms=confirm_timeout_ms)
+        design = dataclasses.replace(config.CONVERSATION, confirm_timeout_ms=confirm_timeout_ms,
+                                     long_wait_ms=long_wait_ms)
+        self.phrases = PhraseCache(self.worker)
         self.controller = Controller(audio=self.audio, runner=self.worker, scheduler=self.scheduler,
-                                     ledger=self.ledger, machine=Conversation(design), network=network)
+                                     ledger=self.ledger, machine=Conversation(design), network=network,
+                                     phrases=self.phrases)
         self.controller.add_observer(self)
         self.client = NCClient(nc.credentials(), design=network)
         self.controller.set_backend(self.client, server=nc.url, user_id=nc.user_id)
+
+    def fetch_phrases(self) -> None:
+        """As the app does after a login."""
+        self.phrases.start(self.client, self.nc.url, self.nc.user_id)
+        self.until(lambda: len(self.phrase_files()) == 4, "the phrases")
+
+    @staticmethod
+    def phrase_files() -> list[Path]:
+        """Without a file that is still being written (hidden)."""
+        return list(config.phrases_dir().glob("[!.]*"))
 
     # --- the microphone rule ---
     def check_microphone(self) -> None:
@@ -245,10 +265,11 @@ def mics(monkeypatch):
 def make_world(mics):
     opened = []
 
-    def make(*, network=NETWORK, confirm_timeout_ms=20_000, **server) -> World:
+    def make(*, network=NETWORK, confirm_timeout_ms=20_000, long_wait_ms=config.CONVERSATION.long_wait_ms,
+             **server) -> World:
         nc = FakeNextcloud(**server)
         nc.__enter__()
-        world = World(nc, mics, network=network, confirm_timeout_ms=confirm_timeout_ms)
+        world = World(nc, mics, network=network, confirm_timeout_ms=confirm_timeout_ms, long_wait_ms=long_wait_ms)
         opened.append(world)
         return world
 
@@ -316,6 +337,119 @@ def test_an_answer_without_sound_is_announced_before_listening(make_world):
     world.listening()
     assert world.args_of("assistant_text") == [("Read this.",)]
     assert world.audio.playbacks == []
+
+
+# ---- phrases while the user waits ----------------------------------------------
+def test_phrases_in_a_whole_conversation(make_world):
+    """The watcher checks the microphone in every step, Audio that no two sounds overlap."""
+    world = make_world(turn_script=[turn("First."), turn("Second.", audio=None), turn("Third.")])
+    nc = world.nc
+    nc.speech = (tone(600), "audio/wav")
+    world.fetch_phrases()
+    requested = [json.loads(r.body) for r in nc.sent("POST", "/taskprocessing/schedule")]
+    assert [r["input"]["input"] for r in requested] == [
+        "Okay, one moment.", "Let me check.", "I'm on it.", "Still working on it."]
+    assert not any(r["includeWatermark"] for r in requested)
+    nc.speech_status = "STATUS_FAILED"  # the second answer stays without sound
+    phrases = set(world.phrase_files())
+
+    world.start()
+    world.say_something()
+    assert world.audio.sound_playing and world.audio.files[0] in phrases  # the moment the user stops talking
+    # The answer comes during the phrase: shown at once, spoken after it.
+    world.until(lambda: world.args_of("assistant_text"), "the text")
+    assert len(world.audio.files) == 1 and world.audio.playbacks == []
+    world.say_something()
+    world.until(lambda: Earcon.ATTENTION in world.audio.earcons, "the attention sound")
+    world.say_something()
+    assert world.until_ended() == (EndReason.NO_SPEECH, None)
+    assert world.audio.earcons == [Earcon.ATTENTION, Earcon.GOODBYE]
+    said = [path for path in world.audio.files if path in phrases]
+    assert len(world.audio.files) == 5 and len(said) == len(set(said)) == 3
+    assert world.audio.playbacks == [PlaybackResult.EOS] * 5
+    world.controller.shutdown()
+    assert world.local_audio() == [] and set(world.phrase_files()) == phrases
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_a_long_wait_is_announced_once(make_world, confirmed):
+    slow = turn("Finally.")
+    world = make_world(turn_script=[turn(pending_actions=[CALENDAR]), slow] if confirmed else [slow],
+                       long_wait_ms=400)
+    world.nc.speech = (tone(150), "audio/wav")
+    world.fetch_phrases()
+    if confirmed:
+        world.start()
+        world.say_something()
+        world.until_state(ConvState.CONFIRMING)
+        world.wait(700)  # the attention sound
+    world.nc.polls_before_done = 10**9
+    before = len(world.audio.files)
+    if confirmed:
+        world.controller.handle(ConfirmChoice(True))
+    else:
+        world.start()
+        world.say_something()
+    world.wait(1500)
+    assert world.controller.state is ConvState.THINKING
+    said = [world.phrases.pick(Phrase.STILL_WORKING)]
+    assert world.audio.files[before:][-1:] == said
+    assert len(world.audio.files) - before == (1 if confirmed else 2)
+    world.nc.polls_before_done = 0
+    world.listening()
+    assert world.args_of("assistant_text")[-1] == ("Finally.",)
+    assert world.audio.files.count(said[0]) == 1
+
+
+def test_stop_during_a_phrase_and_logout(make_world):
+    world = make_world(polls_before_done=1)
+    world.nc.speech = (tone(3000), "audio/wav")
+    world.fetch_phrases()
+    world.nc.polls_before_done = 10**9
+    world.start()
+    world.say_something()
+    world.wait(200)
+    assert world.audio._player is not None
+    world.controller.handle(ESC)
+    assert world.audio._player is None and world.audio.playbacks == [PlaybackResult.STOPPED]
+    assert world.until_ended() == (EndReason.USER_STOP, None)
+    world.controller.set_backend(None)
+    world.phrases.forget()
+    assert world.phrase_files() == []
+
+
+def test_logout_while_the_phrases_are_made(make_world):
+    world = make_world()
+    world.nc.speech_status = "STATUS_RUNNING"
+    world.phrases.start(world.client, world.nc.url, world.nc.user_id)
+    world.until(lambda: world.nc.sent("GET", "/taskprocessing/task/"), "the first phrase")
+    world.phrases.forget()
+    world.nc.speech_status = "STATUS_SUCCESSFUL"
+    world.wait(200)
+    assert world.phrase_files() == [] and len(world.nc.sent("POST", "/taskprocessing/schedule")) == 1
+
+
+def test_a_damaged_phrase_becomes_the_soft_sound(make_world):
+    world = make_world(turn_script=[turn("Hello.")])
+    world.nc.speech = (b"this is not audio at all " * 40, "audio/mpeg")
+    world.fetch_phrases()
+    world.start()
+    world.say_something()
+    world.until(lambda: world.args_of("assistant_text"), "the answer")
+    world.listening()
+    assert world.audio.playbacks == [PlaybackResult.ERROR, PlaybackResult.EOS]
+    assert len(world.phrase_files()) == 3
+    world.nc.speech = (tone(100), "audio/wav")
+    world.fetch_phrases()  # the next start
+
+
+def test_a_page_instead_of_a_phrase_is_not_saved(make_world):
+    world = make_world()
+    world.nc.speech = (b"<html>maintenance</html>", "text/html")
+    world.phrases.start(world.client, world.nc.url, world.nc.user_id)
+    world.until(lambda: world.nc.sent("GET", "/file/"), "the download")
+    world.wait(200)
+    assert world.phrase_files() == [] and len(world.nc.sent("POST", "/taskprocessing/schedule")) == 1
 
 
 # ---- stopping ----------------------------------------------------------------
@@ -615,6 +749,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
     model_path().symlink_to(vosk_paths[1])
     audio = Audio()
     with FakeNextcloud(turn_script=[turn("Hello.")]) as nc:
+        nc.speech = (tone(700), "audio/wav")  # the phrases
         SettingsStore().save(Settings(nc.url, nc.login_name, nc.user_id, wake_word_enabled=True))
         monkeypatch.setattr(app_module, "Keyring", lambda: MemoryKeyring(nc))
         monkeypatch.setattr(app_module, "GstAudioBackend", lambda: audio)
@@ -643,6 +778,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
 
         try:
             assert pump(lambda: wake_word.status is WakeWordStatus.LISTENING, check)
+            assert pump(lambda: len(World.phrase_files()) == 4, check)
             sent_before = [r for r in nc.requests if "/chat/" in r.path or "input-file" in r.path]
             assert sent_before == [] and not window.get_visible()
             assert pump(lambda: controller.active, check), "the phrase was not heard"
@@ -660,6 +796,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
             talk.set_property("mute", True)
             assert pump(lambda: observer.args_of("conversation_ended"), check)
             assert observer.args_of("assistant_text") == [("Hello.",)]
+            assert audio.files[0] in World.phrase_files() and audio.earcons == [Earcon.GOODBYE]
             assert observer.args_of("conversation_ended") == [(EndReason.NO_SPEECH, None)]
             assert wake_word.status is WakeWordStatus.PAUSED  # the goodbye sound plays
             assert pump(lambda: wake_word.status is WakeWordStatus.LISTENING, check)

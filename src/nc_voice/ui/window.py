@@ -484,7 +484,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._on_confirm(True)
 
     def _close_requested(self, _window: Gtk.Window) -> bool:
-        if self._stage in _ACTIVE_STAGES:
+        if self._stage is not Stage.IDLE:  # after an error, a phrase may still be playing
             self._on_stop(StopSource.WINDOW_CLOSE)
         self.set_visible(False)
         return True

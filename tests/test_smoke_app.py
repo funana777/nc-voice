@@ -62,7 +62,7 @@ def owns_name() -> bool:
 
 def test_version():
     result = run("--version")
-    assert (result.returncode, result.stdout) == (0, "nc-voice 0.1.0\n")
+    assert (result.returncode, result.stdout) == (0, "nc-voice 0.2.0\n")
 
 
 @pytest.mark.usefixtures("xdg_dirs")

@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 # a plugin misbehaves).
 EOS_TIMEOUT_MS = 2_000  # finalising a file must not take longer
 STALL_TIMEOUT_MS = 5_000  # a microphone that delivers no audio at all is broken
+MIN_SOUND_MS = 50  # a file with less than this has no sound in it, for example only a header
 EARCON_GRACE_MS = 2_000  # extra time an earcon gets before it is closed by force
 
 # Voice activity detection: how the level frames are read. Every threshold and time is in
@@ -438,33 +439,62 @@ class Player:
             return
         self._playbin.set_property("uri", Gst.filename_to_uri(str(Path(path).absolute())))
         self._playbin.set_property("flags", 0x2)  # GST_PLAY_FLAG_AUDIO
-        sink = audio_sink or Gst.ElementFactory.make("autoaudiosink", None)
-        if sink is not None:
-            self._playbin.set_property("audio-sink", sink)
+        self._sink = audio_sink or Gst.ElementFactory.make("autoaudiosink", None)
+        if self._sink is not None:
+            self._playbin.set_property("audio-sink", self._sink)
         self._bus = self._playbin.get_bus()
 
     def play(self) -> None:
         """Start. Every result, also a failure to start, comes from the main loop."""
         if self._playbin is None:
-            _call_soon(lambda: self._finish(PlaybackResult.ERROR))
+            _call_soon(lambda: self._finish(PlaybackResult.OUTPUT_ERROR))
             return
         self._bus.add_signal_watch()
         self._bus.connect("message", self._on_message)
         if self._playbin.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
-            log.error("Cannot play the answer")
-            _call_soon(lambda: self._finish(PlaybackResult.ERROR))
+            msg = self._bus.pop_filtered(Gst.MessageType.ERROR)  # says whether the file is the reason
+            if msg is None:
+                log.error("Cannot play the file")
+                _call_soon(lambda: self._finish(PlaybackResult.OUTPUT_ERROR))
+            else:
+                _call_soon(lambda: self._on_message(self._bus, msg))
 
     def stop(self) -> None:
         """Stop now; ``on_done(STOPPED)`` runs before this returns. No-op when finished."""
         self._finish(PlaybackResult.STOPPED)
 
-    def _on_message(self, _bus: Gst.Bus, msg: Gst.Message) -> None:
+    def _on_message(self, _bus: Gst.Bus | None, msg: Gst.Message) -> None:
+        if self._playbin is None:
+            return  # already finished
         if msg.type == Gst.MessageType.EOS:
-            self._finish(PlaybackResult.EOS)
+            if self._had_no_sound():
+                log.error("Playback failed: no sound in the file")
+                self._finish(PlaybackResult.ERROR)
+            else:
+                self._finish(PlaybackResult.EOS)
         elif msg.type == Gst.MessageType.ERROR:
             err, _debug = msg.parse_error()
             log.error("Playback failed: %s", err.message)
-            self._finish(PlaybackResult.ERROR)
+            self._finish(PlaybackResult.OUTPUT_ERROR if self._is_output_error(msg) else PlaybackResult.ERROR)
+
+    def _had_no_sound(self) -> bool:
+        """At the end of the file. If GStreamer does not know the times, there was sound."""
+        times = (self._playbin.query_position(Gst.Format.TIME), self._playbin.query_duration(Gst.Format.TIME))
+        return all(known and 0 <= time < MIN_SOUND_MS * Gst.MSECOND for known, time in times)
+
+    def _is_output_error(self, msg: Gst.Message) -> bool:
+        """An element that cannot read the file says so itself. An error with a flow-return
+        only passes on that a later element refused the sound, so the file may be good."""
+        details = msg.parse_error_details()
+        return self._is_output(msg.src) or (details is not None and details.has_field("flow-return"))
+
+    def _is_output(self, element: "Gst.Object | None") -> bool:
+        """Does this belong to the sound output, and not to the reading and decoding of the file?"""
+        while element is not None:
+            if element == self._sink or element.get_name() == "playsink":  # playbin's output part
+                return True
+            element = element.get_parent()
+        return False
 
     def _finish(self, result: PlaybackResult) -> None:
         callback, self._on_done = self._on_done, None

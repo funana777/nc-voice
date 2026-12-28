@@ -615,7 +615,7 @@ For each turn:
 7. `GET B/apps/assistant/chat/generate?sessionId=S` -> `taskId` = T.
    Never retry this call (section 4.1). On 400 `session_already_thinking`, report "busy": the
    earlier audio task's id cannot be found again (section 4.6), and scheduling twice is wrong.
-8. Every 2 s: `GET B/apps/assistant/chat/check_generation?taskId=T&sessionId=S`.
+8. Every second: `GET B/apps/assistant/chat/check_generation?taskId=T&sessionId=S`.
    417 -> keep waiting (stage "Thinking"). 400 -> show `userFacingErrorMessage` or a generic error.
 9. On 200: message M. Show `M.content`.
    - If `M.attachments` has an `Audio` item A:

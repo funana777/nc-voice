@@ -21,10 +21,14 @@ the optional wake word (see Decisions). The app always shows when it is listenin
 ## Decisions
 
 - **Speed.** A short wait is fine: people run this on their own server, even
-  air-gapped. The app plays a soft sound the moment you stop talking, so silence
-  never feels like an error. The window shows the current stage: Listening,
-  Thinking, Speaking. There is no "the server is taking longer than usual"
-  message.
+  air-gapped. The app says a short phrase the moment you stop talking, for
+  example "Let me check.", so silence never feels like an error. After about
+  8 seconds it says "Still working on it.", once per turn. The phrases are in
+  the voice of your own server, which speaks them once, beforehand; they are
+  English in this version. A switch in Settings replaces them with a soft sound,
+  which also plays when no phrase is there yet. The window shows the current
+  stage: Listening, Thinking, Speaking. It has no "the server is taking longer
+  than usual" message.
 - **Server setup.** Version 1 requires four server parts: speech to text, a chat
   model, text to speech, and Context Agent (for tools such as calendar, Talk,
   files). If a part is missing, the app names it (for example "Text to speech is

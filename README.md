@@ -7,7 +7,7 @@ You speak. It answers out loud. Then it listens again.
 
 > **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
-**Status: version 0.1.0, early.** Tested with a fake server and one real test server, with computer-made voices.
+**Status: version 0.2.0, early.** Tested with a fake server and one real test server, with computer-made voices.
 Not yet tested with real microphones or on a real Ubuntu desktop. See [What has been tested](#what-has-been-tested).
 
 ## What you need
@@ -80,8 +80,10 @@ Browser did not open? Click **Copy link** and paste the address into your browse
 1. Click **Start**.
    You should see: **Listening** and a red microphone.
 2. Say something. Then stop talking.
-   You should hear: a soft sound. You should see: **Thinking**.
+   You should hear: a short phrase, for example "Let me check." You should see: **Thinking**.
+   (Right after the first login you may hear a soft sound instead. The phrases are not ready yet.)
 3. Wait. A slow server can take a while. That is normal.
+   After about 8 seconds you hear "Still working on it."
    You should hear: the answer. Its text is in the window too.
 4. The red microphone comes back. Just keep talking.
 5. Finished? Say nothing for 8 seconds, or press **Esc**.
@@ -101,6 +103,23 @@ Closing the window does not quit the app. To quit: top bar icon > **Quit**.
   You can still accept it there, in the web version of the Assistant.
 
 **While the Assistant speaks,** the microphone is off. Esc or the shortcut ends the whole conversation.
+
+## The short phrases while you wait
+
+NC Voice says "Okay, one moment.", "Let me check." or "I'm on it." when you stop talking.
+Your own server speaks them, once, in its own voice. NC Voice keeps the sound files on your computer.
+
+The phrases are **English** in this version, also if you speak another language.
+
+**To switch them off:**
+
+1. Click the NC Voice icon in the top bar, then **Settings**.
+2. Switch off **Say a short phrase while you wait**.
+
+You should hear, from now on: a soft sound instead.
+
+Did you choose another voice on your server? NC Voice notices that within about 30 days, when it starts.
+To get it at once: switch the phrases off and on again.
 
 ## Set up the keyboard shortcut (recommended)
 
@@ -156,6 +175,7 @@ You should see: the window opens and listens.
 | --- | --- | --- |
 | Your voice messages | Deleted right after the upload | In your Assistant folder. The app deletes them after **48 hours**. |
 | Spoken answers | Deleted right after playback | **The app cannot delete them.** The server removes them itself, after about 6 months. |
+| The short phrases | Kept until you log out or switch them off | **The app cannot delete them.** Like spoken answers. |
 | The text of the chat | Only shown in the window | Stays in the Assistant, as a chat named "NC Voice" with date and time |
 
 Good to know:
@@ -249,6 +269,7 @@ It lists what it kept, for example your settings and the speech model.
 | "Microphone not available." | Ubuntu Settings > Sound > Input: choose your microphone. Speak: the bar must move. |
 | It does not hear you | Same place: turn the input volume up. Quiet voices can be missed. |
 | It never notices that you stopped | Move away from the noise, or use a headset. |
+| You hear a soft sound, never a phrase | Is **Say a short phrase while you wait** on in the settings? Then quit NC Voice, start it again and wait a minute. |
 | Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
@@ -313,6 +334,7 @@ Then go on with step 4 of [Install](#install).
 
 **Not tested yet:**
 
+- The short phrases with a real server
 - Real microphones, speakers and noisy rooms
 - Human voices and accents, in conversations and for "Hey Nextcloud"
 - The shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
@@ -325,6 +347,7 @@ So the first real use can show problems that the tests did not.
 - Interrupting the Assistant by speaking
 - Confirming an action by voice
 - Other wake words, or other languages for the wake word
+- The short phrases in other languages than English
 - Turning your speech into text on your computer (your server does that)
 - A Snap or Flatpak package
 - Other desktops than Ubuntu with GNOME

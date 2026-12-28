@@ -21,6 +21,7 @@ _FIELDS: dict[str, tuple[str, type]] = {
     "user_id": ("userId", str),
     "ca_file": ("caFile", str),
     "wake_word_enabled": ("wakeWordEnabled", bool),
+    "say_phrases": ("sayPhrases", bool),
 }
 _FORBIDDEN_KEYS = {"apppassword", "app_password"}
 
@@ -70,7 +71,7 @@ class SettingsStore:
             return settings
 
     def clear_account(self) -> Settings:
-        """Forget the account; keep ca_file and wake_word_enabled."""
+        """Forget the account; keep the other settings."""
         return self.update(server=None, login_name=None, user_id=None)
 
     def _write(self, data: dict[str, object]) -> None:

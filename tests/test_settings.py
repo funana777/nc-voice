@@ -12,7 +12,7 @@ from nc_voice import config
 from nc_voice.settings import SettingsStore
 from nc_voice.types import Settings
 
-FULL = Settings("https://nc", "alice@example.com", "alice", "/etc/ca.pem", True)
+FULL = Settings("https://nc", "alice@example.com", "alice", "/etc/ca.pem", True, False)
 
 
 def test_missing_file_gives_defaults():
@@ -33,7 +33,16 @@ def test_round_trip_and_json_keys():
     assert SettingsStore().load() == FULL
     assert json.loads(config.settings_path().read_text()) == {
         "server": "https://nc", "loginName": "alice@example.com", "userId": "alice",
-        "caFile": "/etc/ca.pem", "wakeWordEnabled": True}
+        "caFile": "/etc/ca.pem", "wakeWordEnabled": True, "sayPhrases": False}
+
+
+def test_file_of_an_older_version():
+    SettingsStore().save(FULL)
+    old = json.loads(config.settings_path().read_text())
+    del old["sayPhrases"]
+    config.settings_path().write_text(json.dumps(old))
+    loaded = SettingsStore().load()
+    assert loaded.say_phrases and loaded.wake_word_enabled and loaded.server == "https://nc"
 
 
 def test_private_modes():
@@ -81,7 +90,7 @@ def test_update_and_clear_account():
     assert store.update(ca_file=None).ca_file is None
     store.update(ca_file="/ca.pem")
     cleared = store.clear_account()
-    assert cleared == store.load() == Settings(ca_file="/ca.pem", wake_word_enabled=True)
+    assert cleared == store.load() == Settings(ca_file="/ca.pem", wake_word_enabled=True, say_phrases=False)
 
 
 def test_concurrent_updates_are_not_lost():

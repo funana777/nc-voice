@@ -22,7 +22,7 @@ QUESTION, ANSWER = AUDIO.user_transcript, AUDIO.answer_text
 
 
 def end(reason):
-    return [PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
+    return [StopPlayback(), PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
 
 
 def fail(error):
@@ -71,7 +71,7 @@ CANCEL = {
     "preparing": [CancelNetwork()],
     "listening": [CancelRecording()],
     "thinking": [CancelNetwork()],
-    "speaking": [StopPlayback()],
+    "speaking": [],
     "confirming": [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()],
 }
 HIDE = CANCEL["confirming"]
@@ -86,14 +86,20 @@ def turn(situation="thinking", **kw):
 
 
 SAID = [ShowUserText(QUESTION), ShowAssistantText(ANSWER)]
-SUBMIT = [PlayEarcon(Earcon.GOT_IT), SetStage(Stage.THINKING), SubmitTurn(3, SID, WAV)]
+SUBMIT = [SayPhrase(Phrase.GOT_IT), SetStage(Stage.THINKING), SubmitTurn(3, SID, WAV),
+          StartTimer(TimerKind.LONG_WAIT, 8_000, 3)]
 
 ROWS = {
-    "idle-toggle": ("idle", Toggle(StartSource.TRAY), [ConversationStarted(StartSource.TRAY),
+    "idle-toggle": ("idle", Toggle(StartSource.TRAY), [ConversationStarted(StartSource.TRAY), StopPlayback(),
                     SetStage(Stage.STARTING), PrepareConversation(1)], S.PREPARING, 1),
-    "idle-start": ("idle", Start(StartSource.WAKE_WORD), [ConversationStarted(StartSource.WAKE_WORD),
+    "idle-start": ("idle", Start(StartSource.WAKE_WORD), [ConversationStarted(StartSource.WAKE_WORD), StopPlayback(),
                    SetStage(Stage.STARTING), PrepareConversation(1)], S.PREPARING, 1),
-    "idle-stop": ("idle", Stop(StopSource.ESCAPE), [], S.IDLE, 0),
+    "idle-stop": ("idle", Stop(StopSource.ESCAPE), [StopPlayback()], S.IDLE, 0),  # a phrase after an error
+    # The timer is never cancelled: after the turn its token is old.
+    **{f"long-wait-{s}": (s, TimerFired(TimerKind.LONG_WAIT, TOKENS[s]), [SayPhrase(Phrase.STILL_WORKING)],
+                          S.THINKING, TOKENS[s])
+       for s in ("thinking", "thinking_confirm", "answered", "answered_confirm")},
+    "long-wait-too-late": ("speaking", TimerFired(TimerKind.LONG_WAIT, 3), [], S.SPEAKING, 4),
     "prepare-done": ("preparing", PrepareDone(1, SID), listen(2), S.LISTENING, 2),
     "prepare-failed": ("preparing", PrepareFailed(1, ERR), fail(ERR), S.IDLE, 1),
     "speech-started": ("listening", SpeechStarted(2), [SetStage(Stage.LISTENING, True)], S.LISTENING, 2),
@@ -143,9 +149,10 @@ ROWS = {
     "turn-failed": ("thinking", TurnFailed(3, ERR), fail(ERR), S.IDLE, 4),
     "confirm-turn-failed": ("thinking_confirm", TurnFailed(5, ERR), fail(ERR), S.IDLE, 6),
     **{f"played-{r.value}": ("speaking", PlaybackFinished(4, r), listen(5), S.LISTENING, 5)
-       for r in PlaybackResult if r is not PlaybackResult.ERROR},
-    "played-error": ("speaking", PlaybackFinished(4, PlaybackResult.ERROR),
-                     [PlayEarcon(Earcon.ATTENTION), *listen(5)], S.LISTENING, 5),
+       for r in (PlaybackResult.EOS, PlaybackResult.STOPPED)},
+    **{f"played-{r.value}": ("speaking", PlaybackFinished(4, r),
+                             [PlayEarcon(Earcon.ATTENTION), *listen(5)], S.LISTENING, 5)
+       for r in (PlaybackResult.ERROR, PlaybackResult.OUTPUT_ERROR)},
     **{f"stop-after-confirm-{type(e).__name__}": (
         "thinking_confirm", e,
         [CancelNetwork(), ShowAssistantText("You already confirmed the action. It may still be carried out."),
@@ -154,7 +161,8 @@ ROWS = {
     **{f"played-{r.value}-actions": ("speaking_actions", PlaybackFinished(4, r), ask(5, ACTION), S.CONFIRMING, 5)
        for r in PlaybackResult},
     "confirm": ("confirming", ConfirmChoice(True),
-                [*HIDE, SetStage(Stage.THINKING), SubmitConfirmation(5, SID, True)], S.THINKING, 5),
+                [*HIDE, SetStage(Stage.THINKING), SubmitConfirmation(5, SID, True),
+                 StartTimer(TimerKind.LONG_WAIT, 8_000, 5)], S.THINKING, 5),
     "confirm-cancel": ("confirming", ConfirmChoice(False), [*HIDE, *end(EndReason.CONFIRM_CANCELLED)], S.IDLE, 5),
     "confirm-timeout": ("confirming", TimerFired(TimerKind.CONFIRM_TIMEOUT, 4),
                         [HideConfirmation(), *end(EndReason.CONFIRM_TIMEOUT)], S.IDLE, 5),
@@ -183,7 +191,7 @@ def token_events(token):
         *(RecordingFinished(token, r, WAV) for r in RecordResult),
         AnswerReceived(token, QUESTION, ANSWER), TurnDone(token, AUDIO), TurnFailed(token, ERR),
         *(PlaybackFinished(token, r) for r in PlaybackResult),
-        TimerFired(TimerKind.CONFIRM_TIMEOUT, token),
+        *(TimerFired(kind, token) for kind in TimerKind),
     ]
 
 
@@ -201,9 +209,9 @@ EXPECTED_EVENTS = {
     "idle": (),
     "preparing": (PrepareDone, PrepareFailed),
     "listening": (SpeechStarted, RecordingFinished),
-    "thinking": (AnswerReceived, TurnDone, TurnFailed),
+    "thinking": (AnswerReceived, TurnDone, TurnFailed, TimerKind.LONG_WAIT),
     "speaking": (PlaybackFinished,),
-    "confirming": (TimerFired, ConfirmChoice),
+    "confirming": (TimerKind.CONFIRM_TIMEOUT, ConfirmChoice),
 }
 
 
@@ -212,7 +220,8 @@ def test_unexpected_events_are_ignored_even_with_the_current_token(situation):
     machine = machine_in(situation)
     state = machine.state
     for event in [*token_events(machine.token), ConfirmChoice(True), ConfirmChoice(False)]:
-        if not isinstance(event, EXPECTED_EVENTS[situation]):
+        kind = event.kind if isinstance(event, TimerFired) else type(event)
+        if kind not in EXPECTED_EVENTS[situation]:
             assert machine.handle(event) == []
     assert machine.state is state
 
@@ -253,12 +262,14 @@ def test_confirmation_prompt():
     assert confirmation_prompt([raw]) == "The Assistant wants to: Create public sharing link. Confirm?"
 
 
-def test_confirm_timeout_comes_from_the_design():
-    machine = Conversation(ConversationDesign(confirm_timeout_ms=5, session_title_format=None))
+def test_timers_come_from_the_design():
+    machine = Conversation(ConversationDesign(confirm_timeout_ms=5, session_title_format=None, long_wait_ms=7))
     for step in TO["confirming"][:-1]:
         machine.handle(step(machine))
     effects = machine.handle(TurnDone(machine.token, make_turn_result(pending_actions=(ACTION,))))
     assert StartTimer(TimerKind.CONFIRM_TIMEOUT, 5, machine.token) in effects
+    effects = machine.handle(ConfirmChoice(True))
+    assert StartTimer(TimerKind.LONG_WAIT, 7, machine.token) in effects
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -285,14 +296,14 @@ def test_invariants_hold_for_random_event_sequences(seed):
             if isinstance(effect, ConversationStarted):
                 assert not in_conversation
                 in_conversation, started = True, started + 1
-            assert in_conversation
+            assert in_conversation or isinstance(effect, StopPlayback)
             if isinstance(effect, StartRecording):
                 assert not mic_open
                 mic_open = True
             elif isinstance(effect, CancelRecording):
                 assert mic_open
                 mic_open = False
-            elif isinstance(effect, (PlayEarcon, PlayAnswer)):
+            elif isinstance(effect, (PlayEarcon, PlayAnswer, SayPhrase)):
                 assert not mic_open
             elif isinstance(effect, ConversationEnded):
                 in_conversation, ended = False, ended + 1

@@ -44,6 +44,8 @@ from .types import (
     NetworkDesign,
     NotLoggedInError,
     OperationCancelled,
+    Phrase,
+    PhraseSource,
     PlayAnswer,
     PlaybackFinished,
     PlaybackResult,
@@ -53,6 +55,7 @@ from .types import (
     PrepareFailed,
     RecordingFinished,
     RecordResult,
+    SayPhrase,
     Scheduler,
     ServerCheck,
     SetStage,
@@ -80,6 +83,9 @@ from .types import (
 
 log = logging.getLogger(__name__)
 
+# What the user hears if a phrase is not available. Nothing for the others.
+_SOUND_WITHOUT_PHRASE = {Phrase.GOT_IT: Earcon.GOT_IT}
+
 
 class Controller:
     """Glue between events (UI, audio, network) and the pure state machine."""
@@ -99,6 +105,8 @@ class Controller:
         clock: Callable[[], float] = time.time,
         earcons: EarconDesign = config.EARCONS,
         listening_cue: Callable[[], bool] = lambda: False,
+        phrases: PhraseSource | None = None,
+        max_phrase_ms: int = config.PHRASES.max_play_ms,
     ) -> None:
         """``listening_cue`` says whether a sound tells the user that the microphone opens:
         with a screen reader, which cannot say it without being recorded."""
@@ -116,6 +124,8 @@ class Controller:
         self._clock = clock
         self._earcons = earcons
         self._listening_cue = listening_cue
+        self._phrases = phrases
+        self._max_phrase_ms = max_phrase_ms
         self._observers: list[ConversationObserver] = []
 
         self._queue: deque[Event] = deque()
@@ -131,7 +141,11 @@ class Controller:
         self._check_lock = threading.Lock()
         self._check: tuple[float, ServerCheck] | None = None
 
-        # Microphone. It opens only when no earcon plays and the previous recorder has closed.
+        # Phrase. Other sounds wait for its end, but a stop ends it at once.
+        self._phrase_timer: int | None = None  # time limit of the phrase that is playing
+        self._waiting_sound: PlayAnswer | PlayEarcon | None = None  # only the newest one counts
+
+        # Microphone. It opens only when no sound plays and the previous recorder has closed.
         self._recording: Path | None = None  # from start_recording until its on_done
         self._waiting_token: int | None = None  # StartRecording that cannot run yet
         self._cue_played = False  # for the waiting StartRecording
@@ -159,7 +173,7 @@ class Controller:
         if backend is not None and not (server and user_id):
             raise ValueError("a backend needs its server and user id")
         account = (server, user_id) if backend is not None and server and user_id else None
-        if self.active and (backend is None or account != self._account):
+        if backend is None or account != self._account:
             self.handle(Stop(StopSource.LOGOUT))
         with self._check_lock:
             self._backend = backend
@@ -193,23 +207,22 @@ class Controller:
 
     @property
     def quiet(self) -> bool:
-        """True while no earcon is playing."""
-        return not self._earcon_timers
+        """True while no earcon and no phrase is playing."""
+        return not self._earcon_timers and self._phrase_timer is None
 
     def when_quiet(self, fn: Callable[[], None]) -> None:
-        """Run ``fn`` once no earcon is playing: now, or when the last one has finished.
+        """Run ``fn`` once ``quiet`` is true: now, or when the last sound has finished.
 
         For other microphone users (the wake word), so that they also follow rule F9.
         """
-        if self._earcon_timers:
-            self._quiet_callbacks.append(fn)
-        else:
+        if self.quiet:
             fn()
+        else:
+            self._quiet_callbacks.append(fn)
 
     def shutdown(self) -> None:
         """End a running conversation, release the audio devices and delete all local audio."""
-        if self.active:
-            self.handle(Stop(StopSource.QUIT))
+        self.handle(Stop(StopSource.QUIT))
         for handle in self._earcon_timers:
             self._scheduler.cancel(handle)
         self._earcon_timers.clear()
@@ -225,11 +238,7 @@ class Controller:
     def _dispatch(self, event: Event) -> None:
         effects = self._machine.handle(event)
         for effect in effects:
-            try:
-                self._execute(effect)
-            except Exception:
-                # The remaining effects must still run: ConversationEnded is one of them.
-                log.exception("Effect %s failed", type(effect).__name__)
+            self._run(effect)
         # Files that nobody took over (the conversation was stopped in the meantime).
         if isinstance(event, RecordingFinished) and event.path is not None:
             if not any(isinstance(e, SubmitTurn) and e.audio_path == event.path for e in effects):
@@ -238,9 +247,19 @@ class Controller:
             path = event.result.answer_audio_path
             if not any(isinstance(e, PlayAnswer) and e.path == path for e in effects):
                 self._unlink(path)
+        self._after_sound()  # StopPlayback may have ended the last one
+
+    def _run(self, effect: Effect) -> None:
+        try:
+            self._execute(effect)
+        except Exception:
+            # The remaining effects must still run: ConversationEnded is one of them.
+            log.exception("Effect %s failed", type(effect).__name__)
 
     def _execute(self, effect: Effect) -> None:
         match effect:
+            case PlayAnswer() | PlayEarcon() if self._phrase_timer is not None:
+                self._waiting_sound = effect
             case ConversationStarted(source=source):
                 self._notify("conversation_started", source)
             case SetStage(stage=Stage.LISTENING, speech_detected=False):
@@ -263,7 +282,9 @@ class Controller:
             case PlayAnswer(token=token, path=path):
                 self._play_answer(token, path)
             case StopPlayback():
-                self._audio.stop_playback()
+                self._stop_playback()
+            case SayPhrase(phrase=phrase):
+                self._say_phrase(phrase)
             case CancelNetwork():
                 if self._cancel is not None:
                     self._cancel.set()
@@ -276,6 +297,7 @@ class Controller:
             case ShowConfirmation(prompt=prompt, actions=actions):
                 self._notify("confirmation_requested", prompt, actions)
             case HideConfirmation():
+                self._waiting_sound = None  # it would ask for a choice that is already made
                 self._notify("confirmation_hidden")
             case ShowError(error=error):
                 log.warning("Conversation error %s: %s", error.kind.value, error.detail or error.message)
@@ -328,18 +350,66 @@ class Controller:
 
         def finished() -> None:
             self._earcon_timers.discard(handle)
-            if self._earcon_timers:
-                return
-            self._open_microphone_if_possible()
-            callbacks, self._quiet_callbacks = self._quiet_callbacks, []
-            for callback in callbacks:
-                self.when_quiet(callback)
+            self._after_sound()
 
         handle = self._scheduler.call_later(duration + config.EARCON_SETTLE_MS, finished)
         self._earcon_timers.add(handle)
 
+    def _after_sound(self) -> None:
+        """Go on with everything that waited for silence, if no other sound is playing."""
+        if not self.quiet:
+            return
+        self._open_microphone_if_possible()
+        callbacks, self._quiet_callbacks = self._quiet_callbacks, []
+        for callback in callbacks:
+            self.when_quiet(callback)
+
+    def _say_phrase(self, phrase: Phrase) -> None:
+        path = self._phrases.pick(phrase) if self._phrases is not None and self.quiet else None
+        sound = _SOUND_WITHOUT_PHRASE.get(phrase)
+        if path is None:
+            if sound is not None:
+                self._play_earcon(sound)
+            return
+
+        def ended(result: PlaybackResult) -> None:
+            if self._phrase_timer != timer:
+                return  # stopped, or reported twice
+            self._scheduler.cancel(timer)
+            self._phrase_timer = None
+            waiting, self._waiting_sound = self._waiting_sound, None
+            if result in (PlaybackResult.ERROR, PlaybackResult.OUTPUT_ERROR):
+                self._phrases.discard(path, keep=result is PlaybackResult.OUTPUT_ERROR)
+                if waiting is None and sound is not None:
+                    waiting = PlayEarcon(sound)
+            if waiting is not None:
+                self._run(waiting)
+            self._after_sound()
+
+        def too_long() -> None:
+            log.warning("A phrase did not end in time")
+            self._phrases.discard(path, keep=True)  # the sound output may be the reason
+            self._audio.stop_playback()  # normally calls ended()
+            ended(PlaybackResult.STOPPED)
+
+        timer = self._phrase_timer = self._scheduler.call_later(self._max_phrase_ms, too_long)
+        try:
+            self._audio.play_file(path, ended)
+        except Exception:
+            log.exception("Could not play a phrase")
+            ended(PlaybackResult.OUTPUT_ERROR)
+
+    def _stop_playback(self) -> None:
+        if self._phrase_timer is not None:
+            self._scheduler.cancel(self._phrase_timer)
+            self._phrase_timer = None
+        waiting, self._waiting_sound = self._waiting_sound, None
+        if isinstance(waiting, PlayAnswer):
+            self._unlink(waiting.path)
+        self._audio.stop_playback()
+
     def _open_microphone_if_possible(self) -> None:
-        if self._waiting_token is None or self._earcon_timers or self._recording is not None:
+        if self._waiting_token is None or not self.quiet or self._recording is not None:
             return
         if self._listening_cue() and not self._cue_played:
             self._cue_played = True

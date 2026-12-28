@@ -16,11 +16,13 @@ from nc_voice.types import (
     Earcon,
     NetworkError,
     OperationCancelled,
+    Phrase,
     PlaybackResult,
     RecordResult,
     RemoteFile,
     ServerCheck,
     ServerPart,
+    TaskFailedError,
     TurnResult,
     UploadedFile,
 )
@@ -240,6 +242,23 @@ class FakeAudioBackend:
         on_done(result)
 
 
+class FakePhrases:
+    """PhraseSource with one file per phrase; ``files[phrase] = None`` takes it away."""
+
+    def __init__(self, folder: Path) -> None:
+        self.files: dict[Phrase, Path | None] = {phrase: folder / f"{phrase.value}.phrase" for phrase in Phrase}
+        self.discarded: list[Path] = []
+        self.kept: list[Path] = []  # discarded, but still used until the next start
+
+    def pick(self, phrase: Phrase) -> Path | None:
+        return self.files[phrase]
+
+    def discard(self, path: Path, *, keep: bool = False) -> None:
+        self.discarded.append(path)
+        if keep:
+            self.kept.append(path)
+
+
 def make_turn_result(**overrides: Any) -> TurnResult:
     """A text-only answer; override any TurnResult field."""
     values: dict[str, Any] = {
@@ -274,7 +293,8 @@ class FakeAssistantBackend:
     ``voice_turns`` / ``confirmation_turns``: queues of TurnResult or Exception. An empty
     queue gives make_turn_result(). ``server_check`` / ``session_error`` may be an Exception.
     ``fail_upload``: raised before on_uploaded. ``with_audio``: when True, a TurnResult
-    without audio gets a small answer file in answer_dir.
+    without audio gets a small answer file in answer_dir. ``speech``: what make_speech
+    returns, or an Exception (default: text to speech fails).
     """
 
     def __init__(self, *, server_check: ServerCheck | Exception | None = None,
@@ -287,6 +307,7 @@ class FakeAssistantBackend:
         self.voice_turns = deque(voice_turns)
         self.confirmation_turns = deque(confirmation_turns)
         self.with_audio = with_audio
+        self.speech: bytes | Exception = TaskFailedError("no speech")
         self.calls: list[tuple] = []
         self.cancel_tokens: list[Any] = []
         self.next_session_id = 1
@@ -308,6 +329,12 @@ class FakeAssistantBackend:
         session_id = self.next_session_id
         self.next_session_id += 1
         return session_id
+
+    def make_speech(self, text: str, cancel: Any) -> tuple[bytes, str]:
+        self.calls.append(("make_speech", text))
+        if isinstance(self.speech, Exception):
+            raise self.speech
+        return self.speech, "audio/mpeg"
 
     def run_voice_turn(self, session_id: int, audio_path: Path, answer_dir: Path, cancel: Any,
                        on_uploaded: Callable[[UploadedFile], None], on_answer: Any = None) -> TurnResult:

@@ -28,6 +28,7 @@ from .audio import GstAudioBackend  # noqa: E402
 from .cleanup import CleanupService, Ledger  # noqa: E402
 from .controller import Controller  # noqa: E402
 from .conversation import Conversation  # noqa: E402
+from .phrases import PhraseCache  # noqa: E402
 from .screenlock import ScreenLock  # noqa: E402
 from .settings import SettingsStore  # noqa: E402
 from .tray import TrayIcon, TrayMenuItem  # noqa: E402
@@ -150,6 +151,7 @@ class NCVoiceApp(Adw.Application):
                 name, 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, description, None
             )
         self._credentials: Credentials | None = None
+        self._client: NCClient | None = None  # of these credentials
         self._account_busy = False  # loading the account or logging out
         self._load_error: AppError | None = None
         self._pending_toggle: StartSource | None = None
@@ -186,9 +188,14 @@ class NCVoiceApp(Adw.Application):
         self._account = AccountManager(self._settings, Keyring(), self._worker)
         ledger = Ledger()
         self._cleanup = CleanupService(ledger, self._worker, scheduler)
+        # One thread of its own: jobs that wait for a slow server never delay the other work,
+        # above all removing the app password at logout.
+        self._phrase_worker = Worker(max_workers=1)
+        self._phrases = PhraseCache(self._phrase_worker)
         self._controller = Controller(
             audio=GstAudioBackend(), runner=self._conversation_worker, scheduler=scheduler,
             ledger=ledger, machine=Conversation(), listening_cue=screen_reader_on,
+            phrases=self._phrases,
         )
         self._wake_word = WakeWordService(self._worker, self._wake_word_heard)
         self._window = ConversationWindow(
@@ -339,11 +346,20 @@ class NCVoiceApp(Adw.Application):
         credentials = self._credentials
         if credentials is None:
             return
-        client = NCClient(credentials, ca_file=self._settings.load().ca_file)
+        client = self._client = NCClient(credentials, ca_file=self._settings.load().ca_file)
         account = {"server": credentials.server, "user_id": credentials.user_id}
         self._controller.set_backend(client, **account)
         self._cleanup.stop()
         self._cleanup.start(client, **account, on_auth_error=self._cleanup_refused)
+        self._update_phrases()
+
+    def _update_phrases(self) -> None:
+        """Fetch the phrases in the background, or delete them if the switch is off."""
+        credentials = self._credentials
+        if credentials is not None and self._client is not None and self._settings.load().say_phrases:
+            self._phrases.start(self._client, credentials.server, credentials.user_id)
+        else:
+            self._phrases.forget()
 
     def _cleanup_refused(self) -> None:
         """The server refused the login in the background: say so, but do not log out."""
@@ -364,6 +380,8 @@ class NCVoiceApp(Adw.Application):
         self._account_busy = True
         self._wake_word.pause()
         self._controller.set_backend(None)
+        self._client = None
+        self._update_phrases()
         self._cleanup.stop()
         if self._preferences is not None:
             self._preferences.refresh()
@@ -512,6 +530,7 @@ class NCVoiceApp(Adw.Application):
                 launcher_command=launcher_command(),
                 enable_wake_word=self._enable_wake_word,
                 on_shortcut_changed=self._shortcut_changed,
+                on_phrases_changed=self._update_phrases,
             ))
         self._preferences.refresh()
         if self._window.get_visible_dialog() is None:
@@ -531,6 +550,7 @@ class NCVoiceApp(Adw.Application):
         self._quitting = True
         self._window.cancel_login()
         self._controller.shutdown()
+        self._phrases.stop()
         self._wake_word.disable()
         self._update_notification()
         self._cleanup.stop()
@@ -547,6 +567,7 @@ class NCVoiceApp(Adw.Application):
             GLib.source_remove(self._quit_timer)
             self._quit_timer = 0
             self._conversation_worker.shutdown()
+            self._phrase_worker.shutdown()
             self._worker.shutdown()
             self.release()
             self.quit()

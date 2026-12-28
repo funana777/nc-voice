@@ -11,6 +11,7 @@ from fakes import (
     DeferredRunner,
     FakeAssistantBackend,
     FakeAudioBackend,
+    FakePhrases,
     FakeScheduler,
     ImmediateRunner,
     RecordingObserver,
@@ -31,6 +32,7 @@ from nc_voice.types import (
     NCError,
     NetworkError,
     PendingAction,
+    Phrase,
     PlaybackResult,
     RecordResult,
     ServerError,
@@ -40,6 +42,7 @@ from nc_voice.types import (
     StartSource,
     Stop,
     StopSource,
+    TimerKind,
     Toggle,
 )
 
@@ -57,6 +60,7 @@ class CheckedAudio(FakeAudioBackend):
         self.scheduler = scheduler
         self.quiet_at = 0
         self.violations = []
+        self.overlaps = []  # a file started during an earcon
 
     def play_earcon(self, earcon):
         super().play_earcon(earcon)
@@ -64,6 +68,15 @@ class CheckedAudio(FakeAudioBackend):
         self.quiet_at = max(self.quiet_at, self.scheduler.now_ms + length)
         if self.mic_open and not self.defer_cancel:
             self.violations.append(f"{earcon} while the microphone is open")
+        if self.playing:
+            self.violations.append(f"{earcon} during a playback")
+
+    def play_file(self, path, on_done):
+        if self.mic_open:
+            self.violations.append(f"{path.name} while the microphone is open")
+        if self.scheduler.now_ms < self.quiet_at:
+            self.overlaps.append(path.name)
+        super().play_file(path, on_done)
 
     def start_recording(self, *args):
         if self.scheduler.now_ms < self.quiet_at or self.playing:
@@ -74,7 +87,7 @@ class CheckedAudio(FakeAudioBackend):
 class App:
     """A controller with fakes, logged in as alice."""
 
-    def __init__(self, *, runner=None, backend=None, login=True, **audio):
+    def __init__(self, *, runner=None, backend=None, login=True, phrases=None, **audio):
         self.scheduler = FakeScheduler()
         self.runner = runner or ImmediateRunner()
         self.audio = CheckedAudio(self.scheduler, **audio)
@@ -83,7 +96,7 @@ class App:
         self.now = 1_000_000.0
         self.observer = RecordingObserver()
         self.controller = Controller(audio=self.audio, runner=self.runner, scheduler=self.scheduler,
-                                     ledger=self.ledger, clock=lambda: self.now)
+                                     ledger=self.ledger, clock=lambda: self.now, phrases=phrases)
         self.controller.add_observer(self.observer)
         if login:
             self.controller.set_backend(self.backend, server=SERVER, user_id=USER)
@@ -554,7 +567,8 @@ def test_confirm_sends_one_confirmation_and_keeps_listening():
     assert app.backend.calls[-1] == ("run_confirmation_turn", 1, True)
     assert app.observer.args_of("confirmation_requested") == [
         ("The Assistant wants to: Create event. Confirm?", (ACTION,))]
-    assert app.scheduler.pending == 1  # only the ATTENTION sound, no confirmation timer
+    # The ATTENTION sound and the long waits of both turns (one timer per kind), no confirmation timer.
+    assert app.scheduler.pending == 2 and TimerKind.CONFIRM_TIMEOUT not in app.controller._timers
     app.scheduler.advance(120_000)
     assert app.audio.mic_open and app.ended == []
 
@@ -756,3 +770,288 @@ def test_quiet_follows_the_earcons():
     assert app.audio.earcons == [Earcon.GOODBYE] and not app.controller.quiet
     app.quiet()
     assert app.controller.quiet
+
+
+# --- phrases while the user waits (F14 to F16) -------------------------------------------------------
+
+
+GOT_IT, STILL_WORKING = "got_it.phrase", "still_working.phrase"
+
+
+class Waiting(App):
+    """The user has stopped talking; the server works on the answer (``self.answer()``)."""
+
+    def __init__(self, tmp_path, *turns, confirmed=False, audio=None, **backend):
+        self.phrases = FakePhrases(tmp_path)
+        if confirmed:
+            backend["confirmation_turns"] = turns
+            turns = [make_turn_result(answer_text="", pending_actions=(ACTION,))]
+        super().__init__(runner=DeferredRunner(), phrases=self.phrases,
+                         backend=FakeAssistantBackend(voice_turns=turns, **backend))
+        if audio is not None:
+            self.audio = self.controller._audio = audio(self.scheduler)
+        self.start()
+        self.runner.run_all()
+        self.speak()
+        if confirmed:
+            self.audio.finish_playback()
+            self.answer()
+            self.quiet()
+            self.handle(ConfirmChoice(True))
+
+    def answer(self):
+        self.runner.run_all()
+
+    @property
+    def played(self):
+        """File names and earcons, in order."""
+        return [call[1].name if call[0] == "play_file" else call[1]
+                for call in self.audio.calls if call[0] in ("play_file", "earcon")]
+
+    def check(self):
+        assert self.audio.violations == [] and self.audio.overlaps == []
+
+
+def test_a_phrase_replaces_the_soft_sound_at_once(tmp_path):
+    app = Waiting(tmp_path)
+    assert app.played == [GOT_IT]
+    assert app.audio.playing and app.state is ConvState.THINKING and app.stages[-1] is Stage.THINKING
+    assert app.backend.count("run_voice_turn") == 0  # it did not wait for the network
+    assert not app.controller.quiet
+    app.audio.finish_playback()
+    assert app.controller.quiet and app.phrases.discarded == []
+    app.check()
+
+
+def test_without_a_phrase_the_soft_sound_plays_as_before(tmp_path):
+    app = App(phrases=FakePhrases(tmp_path))
+    app.controller._phrases.files[Phrase.GOT_IT] = None
+    app.start()
+    app.speak()
+    assert app.audio.earcons == [Earcon.GOT_IT, Earcon.ATTENTION]
+
+
+def test_answer_during_the_phrase_is_shown_at_once_and_spoken_after_it(tmp_path):
+    app = Waiting(tmp_path, with_audio=True)
+    app.answer()
+    assert app.observer.args_of("assistant_text") == [("You have one meeting.",)]
+    assert app.state is ConvState.SPEAKING and app.played == [GOT_IT]
+    answer = app.temp_files()
+    app.audio.finish_playback()
+    assert app.played == [GOT_IT, *answer] and app.audio.playing
+    app.audio.finish_playback()
+    assert app.audio.mic_open and app.temp_files() == []
+    app.check()
+
+
+@pytest.mark.parametrize("turn, sound, listens", [
+    (make_turn_result(), Earcon.ATTENTION, True),
+    (make_turn_result(answer_text="", pending_actions=(ACTION,)), Earcon.ATTENTION, False),
+    (NetworkError("offline"), Earcon.ERROR, False),
+])
+def test_other_sounds_and_the_microphone_wait_for_the_phrase(tmp_path, turn, sound, listens):
+    app = Waiting(tmp_path, turn)
+    resumed = []
+    app.answer()
+    app.controller.when_quiet(lambda: resumed.append(app.scheduler.now_ms))  # the wake word
+    app.scheduler.advance(config.PHRASES.max_play_ms - 1)
+    assert app.played == [GOT_IT] and not app.audio.mic_open and resumed == []
+    app.audio.finish_playback()
+    assert app.played == [GOT_IT, sound] and not app.audio.mic_open and resumed == []
+    app.quiet()
+    assert app.audio.mic_open == listens and len(resumed) == 1
+    app.check()
+
+
+def test_the_choice_made_during_the_phrase_needs_no_attention_sound(tmp_path):
+    app = Waiting(tmp_path, make_turn_result(answer_text="", pending_actions=(ACTION,)))
+    app.answer()
+    app.handle(ConfirmChoice(True))
+    app.audio.finish_playback()
+    assert app.played == [GOT_IT]
+
+
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("event", [ESC, Toggle(StartSource.HOTKEY), Stop(StopSource.SCREEN_LOCK), "logout", "quit"])
+def test_stop_silences_the_phrase_at_once(tmp_path, event, answered):
+    app = Waiting(tmp_path, with_audio=True)
+    if answered:
+        app.answer()
+    if event == "logout":
+        app.controller.set_backend(None)
+    elif event == "quit":
+        app.controller.shutdown()
+    else:
+        app.handle(event)
+    assert not app.audio.playing and app.ended == [EndReason.USER_STOP]
+    assert app.played == [GOT_IT, Earcon.GOODBYE]
+    app.answer()
+    app.scheduler.advance(60_000)
+    assert app.played == [GOT_IT, Earcon.GOODBYE]  # neither the answer nor "still working"
+    assert app.temp_files() == [] and not app.audio.mic_open and app.phrases.discarded == []
+    app.check()
+
+
+def test_answer_that_waited_for_the_phrase_is_deleted_at_once(tmp_path):
+    app = Waiting(tmp_path, with_audio=True)
+    app.answer()
+    app.controller._jobs += 1  # a stopped job of an earlier conversation still runs
+    app.handle(ESC)
+    assert app.temp_files() == []
+
+
+def test_cancelling_the_action_silences_the_phrase(tmp_path):
+    app = Waiting(tmp_path, make_turn_result(answer_text="", pending_actions=(ACTION,)))
+    app.answer()
+    app.handle(ConfirmChoice(False))
+    assert not app.audio.playing and app.played == [GOT_IT, Earcon.GOODBYE]
+
+
+@pytest.mark.parametrize("event", [ESC, "logout", "quit", START])
+def test_stop_silences_the_phrase_after_an_error(tmp_path, event):
+    """The conversation is over, but its phrase is still playing and the error sound waits."""
+    app = Waiting(tmp_path, NetworkError("offline"))
+    app.answer()
+    assert app.ended == [EndReason.ERROR] and app.audio.playing
+    resumed = []
+    app.controller.when_quiet(lambda: resumed.append(True))
+    if event == "logout":
+        app.controller.set_backend(None)
+    elif event == "quit":
+        app.controller.shutdown()
+    else:
+        app.handle(event)
+    assert not app.audio.playing and app.played == [GOT_IT]
+    assert resumed == [True]  # not forgotten: the wake word would stay off
+    app.runner.run_all()
+    assert app.audio.mic_open == (event is START)
+
+
+class HangingAudio(CheckedAudio):
+    """The player never reports its end, not even after a stop."""
+
+    def stop_playback(self):
+        self.calls.append(("stop_playback",))
+        self._on_play_done = self.playing_path = None
+
+
+@pytest.mark.parametrize("audio", [CheckedAudio, HangingAudio])
+@pytest.mark.parametrize("answered", [False, True])
+def test_phrase_that_never_ends_does_not_hang_the_conversation(tmp_path, audio, answered):
+    app = Waiting(tmp_path, audio=audio)
+    if answered:
+        app.answer()
+    app.scheduler.advance(config.PHRASES.max_play_ms)
+    assert not app.audio.playing
+    assert app.phrases.discarded == [tmp_path / GOT_IT]  # perhaps the file is damaged
+    assert app.phrases.kept == app.phrases.discarded  # perhaps not
+    app.answer()
+    assert app.played == [GOT_IT, Earcon.ATTENTION]
+    app.quiet()
+    assert app.audio.mic_open
+    app.check()
+
+
+@pytest.mark.parametrize("result, kept", [(PlaybackResult.ERROR, False), (PlaybackResult.OUTPUT_ERROR, True)])
+@pytest.mark.parametrize("answered", [False, True])
+def test_damaged_phrase_falls_back_to_the_soft_sound(tmp_path, answered, result, kept):
+    app = Waiting(tmp_path)
+    if answered:
+        app.answer()
+    app.audio.finish_playback(result)
+    assert app.phrases.discarded == [tmp_path / GOT_IT]
+    assert app.phrases.kept == [tmp_path / GOT_IT] * kept
+    assert app.played == [GOT_IT, Earcon.ATTENTION if answered else Earcon.GOT_IT]
+
+
+def test_phrase_that_cannot_start_falls_back_to_the_soft_sound(tmp_path, monkeypatch):
+    app = App(phrases=FakePhrases(tmp_path), runner=DeferredRunner())
+
+    def boom(*_):
+        raise RuntimeError("no sink")
+
+    monkeypatch.setattr(app.audio, "play_file", boom)
+    app.start()
+    app.runner.run_all()
+    app.speak()
+    assert app.audio.earcons == [Earcon.GOT_IT] and app.state is ConvState.THINKING
+    assert app.controller._phrases.kept == [tmp_path / GOT_IT]
+
+
+# --- the long wait ---
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_long_wait_is_announced_once_per_turn(tmp_path, confirmed):
+    app = Waiting(tmp_path, make_turn_result(), make_turn_result(), confirmed=confirmed)
+    if not confirmed:
+        app.audio.finish_playback()
+    before = len(app.played)
+    app.scheduler.advance(config.CONVERSATION.long_wait_ms - 1)
+    assert app.played[before:] == []
+    app.scheduler.advance(1)
+    assert app.played[before:] == [STILL_WORKING]
+    app.audio.finish_playback()
+    app.scheduler.advance(300_000)
+    assert app.played[before:] == [STILL_WORKING] and not app.audio.mic_open
+    app.answer()
+    app.quiet()
+    app.speak()  # the next turn
+    app.audio.finish_playback()
+    app.scheduler.advance(config.CONVERSATION.long_wait_ms)
+    assert app.played[before:] == [STILL_WORKING, Earcon.ATTENTION, GOT_IT, STILL_WORKING]
+    app.check()
+
+
+def test_long_wait_without_its_phrase_is_silent(tmp_path):
+    app = Waiting(tmp_path)
+    app.audio.finish_playback()
+    app.phrases.files[Phrase.STILL_WORKING] = None
+    app.scheduler.advance(60_000)
+    assert app.played == [GOT_IT]
+
+
+@pytest.mark.parametrize("answer_first", [False, True])
+def test_long_wait_and_answer_at_the_same_moment(tmp_path, answer_first):
+    app = Waiting(tmp_path, with_audio=True)
+    app.audio.finish_playback()
+    deliver = app.runner.begin_next()
+    answer = app.temp_files()
+    app.scheduler.advance(config.CONVERSATION.long_wait_ms - 1)
+    if answer_first:
+        deliver()
+        app.scheduler.advance(1)
+        assert app.played == [GOT_IT, *answer]
+    else:
+        app.scheduler.advance(1)
+        deliver()
+        assert app.played == [GOT_IT, STILL_WORKING]
+        assert app.observer.args_of("assistant_text") == [("You have one meeting.",)]
+        app.audio.finish_playback()
+        assert app.played == [GOT_IT, STILL_WORKING, *answer]
+    app.audio.finish_playback()
+    assert app.audio.mic_open
+    app.check()
+
+
+def test_long_wait_never_interrupts_another_sound(tmp_path):
+    app = Waiting(tmp_path)
+    app.controller._max_phrase_ms = 60_000
+    app.handle(ESC)
+    app.quiet()
+    app.start()
+    app.runner.run_all()
+    app.speak()  # a very long phrase
+    app.scheduler.advance(config.CONVERSATION.long_wait_ms)
+    assert app.played == [GOT_IT, Earcon.GOODBYE, GOT_IT]
+
+
+def test_temporary_audio_is_cleaned_up_without_the_phrases():
+    config.ensure_private_dirs(config.phrases_dir())
+    phrase = config.phrases_dir() / "phrase"
+    phrase.write_bytes(b"x")
+    app = App()
+    app.start()
+    app.speak()
+    app.controller.shutdown()
+    assert phrase.exists()

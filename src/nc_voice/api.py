@@ -658,7 +658,7 @@ class NCClient:
         return _audio_content(_expect(response, "task file"))
 
     def make_speech(self, text: str, cancel: CancelToken) -> tuple[bytes, str]:
-        """Let the server speak ``text``: ``(bytes, content type)``.
+        """Let the server speak ``text``: ``(audio, content type)``.
 
         Raises GenerationTimeout after ``speech_timeout_s``, OperationCancelled when
         ``cancel`` is set, and other NCErrors."""
@@ -687,7 +687,7 @@ class NCClient:
         task_id = self.schedule_speech(text, self._design.speech_timeout_s)
         what = f"text to speech task {task_id}"
         file_id = ask(what, lambda left: self.check_speech(task_id, left))
-        return ask(what, lambda left: self.download_task_file(task_id, file_id, left))
+        return self._checked_audio(ask(what, lambda left: self.download_task_file(task_id, file_id, left)))
 
     # --- turns --------------------------------------------------------------
 
@@ -807,7 +807,7 @@ class NCClient:
         if not text:
             return None
         try:
-            return self._checked_audio(self.make_speech(text, cancel))
+            return self.make_speech(text, cancel)
         except (AuthError, OperationCancelled):
             raise
         except NCError as exc:

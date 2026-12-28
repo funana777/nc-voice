@@ -301,6 +301,31 @@ def test_player_error_is_not_reentrant(tmp_path, content):
     assert log.results == [(PlaybackResult.ERROR, None)]
 
 
+@pytest.mark.parametrize("sound_ms", [0, 2])
+def test_player_reports_a_file_without_sound_as_an_error(tmp_path, sound_ms):
+    make_wav(tmp_path / "a.wav", [(500, 0.3)])
+    header_and_a_bit = (tmp_path / "a.wav").read_bytes()[:44 + sound_ms * RATE * 2 // 1000]
+    (tmp_path / "a.wav").write_bytes(header_and_a_bit)
+    log = Log()
+    Player(tmp_path / "a.wav", log.done, sync_sink()).play()
+    assert wait_until(lambda: log.results)
+    assert log.results == [(PlaybackResult.ERROR, None)]
+
+
+@pytest.mark.parametrize("sink", [
+    "filesink location=/nonexistent/device",  # cannot be opened
+    "identity error-after=3 ! fakesink sync=true",  # fails while it plays
+    "capsfilter caps=video/x-raw ! fakesink",  # takes no sound
+])
+def test_player_tells_a_broken_output_from_a_broken_file(tmp_path, sink):
+    make_wav(tmp_path / "a.wav", [(1000, 0.3)])
+    log = Log()
+    Player(tmp_path / "a.wav", log.done, Gst.parse_bin_from_description(sink, True)).play()
+    assert wait_until(lambda: log.results)
+    spin(50)
+    assert log.results == [(PlaybackResult.OUTPUT_ERROR, None)]
+
+
 # -- the backend -----------------------------------------------------------
 
 

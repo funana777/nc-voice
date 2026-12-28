@@ -24,6 +24,7 @@ from nc_voice.types import (
     AuthError,
     Earcon,
     ErrorKind,
+    NetworkError,
     PendingAction,
     ServerPart,
     Settings,
@@ -151,15 +152,17 @@ def make_app(monkeypatch):
     started = []
 
     def make(*, account: bool = True, wake_word: bool = False, keyring: FakeKeyring | None = None,
-             worker=Runner):
+             worker=Runner, speech: bytes | None = None, say_phrases: bool = True):
         parts = SimpleNamespace(
             audio=FakeAudioBackend(), client=Client(), scheduler=FakeScheduler(),
             keyring=keyring or FakeKeyring(), store=SettingsStore(), revoked=[], notifications={},
         )
+        if speech is not None:
+            parts.client.speech = speech
         user = ("alice@example.com", "alice") if account else (None, None)
         parts.store.save(Settings(
             server=SERVER if account else None, login_name=user[0], user_id=user[1],
-            wake_word_enabled=wake_word,
+            wake_word_enabled=wake_word, say_phrases=say_phrases,
         ))
         monkeypatch.setattr(app_module, "Keyring", lambda: parts.keyring)
         monkeypatch.setattr(app_module, "GstAudioBackend", lambda: parts.audio)
@@ -285,6 +288,147 @@ def test_missing_server_part_is_named_and_the_microphone_stays_off(make_app):
     iterate(timeout=0.4)
     assert "Text to speech is not set up on your server." in shown_texts(parts.window)
     assert not any(call[0] == "start_recording" for call in parts.audio.calls)
+
+
+# ---- phrases ---------------------------------------------------------------
+def phrase_files() -> list:
+    folder = config.phrases_dir()
+    return sorted(folder.iterdir()) if folder.exists() else []
+
+
+def test_phrases_are_fetched_at_start_and_played(make_app):
+    parts = make_app(speech=b"phrase")
+    assert parts.client.count("make_speech") == len(phrase_files()) == 4
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.audio.finish_recording()
+    assert parts.audio.playing_path in phrase_files() and parts.audio.earcons == []
+    assert parts.client.count("make_speech") == 4  # not asked again
+    parts.audio.finish_playback()
+    finish_sounds(parts)
+    assert parts.audio.mic_open
+
+
+def test_phrases_are_fetched_after_a_login_and_deleted_at_logout(make_app):
+    from nc_voice.types import Credentials
+
+    parts = make_app(account=False, speech=b"phrase")
+    assert parts.client.count("make_speech") == 0
+    parts.app._logged_in(Credentials(SERVER, "alice@example.com", "new", "alice"))
+    old = phrase_files()
+    assert len(old) == 4
+    parts.app._logged_in(Credentials(SERVER, "bob@example.com", "new", "bob"))  # without a logout
+    assert len(phrase_files()) == 4 and set(old).isdisjoint(phrase_files())
+    parts.app._logout()
+    assert phrase_files() == [] and parts.window.page == "login"
+
+
+def test_quitting_keeps_the_phrases(make_app):
+    parts = make_app(speech=b"phrase")
+    parts.app._quit()
+    assert len(phrase_files()) == 4
+
+
+def test_slow_phrases_block_neither_a_conversation_nor_logout_and_quit(make_app, monkeypatch):
+    import threading
+
+    from nc_voice.types import Credentials
+    from nc_voice.worker import Worker
+
+    parts, asked = make_app(account=False, worker=Worker), threading.Event()
+
+    def slow_speech(_text, cancel):
+        asked.set()
+        cancel.wait(10)
+        return b"too late", "audio/mpeg"
+
+    monkeypatch.setattr(parts.client, "make_speech", slow_speech)
+    parts.app._logged_in(Credentials(SERVER, "alice@example.com", "new", "alice"))
+    assert asked.wait(5) and parts.window.page == "conversation"
+    parts.app._toggle(StartSource.HOTKEY)
+    assert iterate(lambda: parts.audio.mic_open)
+    parts.audio.finish_recording()
+    assert parts.audio.earcons == [Earcon.GOT_IT]  # as without phrases
+    started = time.monotonic()
+    parts.app._logout()
+    parts.app._quit()
+    assert time.monotonic() - started < 1
+    iterate(timeout=0.3)
+    assert phrase_files() == []
+
+
+def test_waiting_phrase_jobs_never_delay_the_logout(make_app, monkeypatch):
+    """The server hangs and the user switches the phrases off and on several times."""
+    import threading
+
+    from nc_voice.worker import Worker
+
+    parts, release, asked = make_app(worker=Worker), threading.Event(), []
+
+    def hanging_speech(_text, _cancel):
+        asked.append(1)
+        release.wait(10)
+        return b"too late", "audio/mpeg"
+
+    monkeypatch.setattr(parts.client, "make_speech", hanging_speech)
+    try:
+        for number in range(6):
+            parts.app._phrases.forget()
+            parts.app._update_phrases()
+            iterate(lambda: len(asked) > number, 0.3)
+        parts.app._logout()
+        assert iterate(lambda: parts.revoked, 2)
+        assert len(asked) == 1  # one request at a time
+    finally:
+        release.set()
+    iterate(timeout=0.2)
+    assert len(asked) == 1 and phrase_files() == []
+
+
+def test_failed_phrases_are_not_shown(make_app):
+    parts = make_app()
+    assert parts.client.count("make_speech") == 4 and phrase_files() == []
+    assert parts.window.page == "conversation" and not parts.window._banner.get_revealed()
+
+
+def test_with_the_switch_off_nothing_is_fetched(make_app):
+    parts = make_app(speech=b"phrase", say_phrases=False)
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.audio.finish_recording()
+    assert parts.audio.earcons[0] is Earcon.GOT_IT
+    assert parts.client.count("make_speech") == 0 and phrase_files() == []
+
+
+def test_switch_for_the_phrases(make_app):
+    parts = make_app(speech=b"phrase")
+    row = open_settings(parts)._phrases_row
+    assert row.get_active() and parts.store.load().say_phrases
+    assert (row.get_title(), row.get_subtitle()) == (
+        "Say a short phrase while you wait", "Off: a soft sound instead")
+    row.set_active(False)
+    assert not parts.store.load().say_phrases and phrase_files() == []
+    parts.app._preferences.refresh()
+    assert not row.get_active() and parts.client.count("make_speech") == 4
+    row.set_active(True)
+    assert parts.store.load().say_phrases and len(phrase_files()) == 4
+    parts.app._logout()
+    row.set_active(False)  # without an account the switch is only saved
+    row.set_active(True)
+    assert parts.client.count("make_speech") == 8 and phrase_files() == []
+
+
+@pytest.mark.parametrize("stop", ["escape", "close", "lock"])
+def test_a_phrase_after_an_error_can_be_silenced(make_app, stop):
+    parts = make_app(speech=b"phrase", wake_word=True)
+    parts.client.voice_turns.append(NetworkError("offline"))
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.audio.finish_recording()
+    assert parts.audio.playing and not parts.app._controller.active
+    assert parts.wake_word.status is WakeWordStatus.PAUSED  # its microphone, too, waits for the phrase
+    {"escape": parts.escape, "close": parts.window.close,
+     "lock": lambda: parts.app._screen_lock_changed(True)}[stop]()
+    assert not parts.audio.playing
+    finish_sounds(parts)
+    assert parts.wake_word.status is (WakeWordStatus.PAUSED if stop == "lock" else WakeWordStatus.LISTENING)
 
 
 # ---- account ---------------------------------------------------------------

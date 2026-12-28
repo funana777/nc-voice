@@ -30,6 +30,7 @@ from .types import (
     Event,
     HideConfirmation,
     PendingAction,
+    Phrase,
     PlayAnswer,
     PlaybackFinished,
     PlaybackResult,
@@ -39,6 +40,7 @@ from .types import (
     PrepareFailed,
     RecordingFinished,
     RecordResult,
+    SayPhrase,
     SetStage,
     ShowAssistantText,
     ShowConfirmation,
@@ -111,7 +113,10 @@ class Conversation:
         if isinstance(event, _TOKEN_EVENTS) and event.token != self._token:
             return []
         if self._state is ConvState.IDLE:
-            return self._start(event) if isinstance(event, (Toggle, Start)) else []
+            if isinstance(event, (Toggle, Start)):
+                return self._start(event)
+            # A phrase, and the error sound after it, can outlast the conversation.
+            return [StopPlayback()] if isinstance(event, Stop) else []
         if isinstance(event, (Stop, Toggle)):
             return self._stop()
         match self._state, event:
@@ -128,13 +133,15 @@ class Conversation:
                 return self._show_answer(event.user_transcript, event.answer_text)
             case ConvState.THINKING, TurnDone():
                 return self._turn_done(event.result)
+            case ConvState.THINKING, TimerFired(kind=TimerKind.LONG_WAIT):
+                return [SayPhrase(Phrase.STILL_WORKING)]
             case ConvState.THINKING, TurnFailed():
                 self._next_token()
                 return self._fail(event.error)
             case ConvState.SPEAKING, PlaybackFinished():
                 if self._pending:
                     return self._ask_confirmation(self._pending)
-                if event.result is PlaybackResult.ERROR:  # as F3: nothing was heard
+                if event.result in (PlaybackResult.ERROR, PlaybackResult.OUTPUT_ERROR):  # as F3: nothing was heard
                     return [PlayEarcon(Earcon.ATTENTION), *self._listen()]
                 return self._listen()
             case ConvState.CONFIRMING, ConfirmChoice():
@@ -157,7 +164,7 @@ class Conversation:
 
     def _end(self, reason: EndReason) -> list[Effect]:
         self._reset()
-        return [PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
+        return [StopPlayback(), PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
 
     def _fail(self, error: AppError) -> list[Effect]:
         self._reset()
@@ -172,6 +179,7 @@ class Conversation:
         self._state = ConvState.PREPARING
         return [
             ConversationStarted(event.source),
+            StopPlayback(),  # the end of the conversation before
             SetStage(Stage.STARTING),
             PrepareConversation(self._next_token()),
         ]
@@ -181,7 +189,7 @@ class Conversation:
             ConvState.PREPARING: [CancelNetwork()],
             ConvState.LISTENING: [CancelRecording()],
             ConvState.THINKING: [CancelNetwork()],
-            ConvState.SPEAKING: [StopPlayback()],
+            ConvState.SPEAKING: [],
             ConvState.CONFIRMING: [CancelTimer(TimerKind.CONFIRM_TIMEOUT), HideConfirmation()],
         }[self._state]
         if self._state is ConvState.THINKING and not self._voice_turn and not self._answer_shown:
@@ -209,9 +217,10 @@ class Conversation:
         self._voice_turn = True
         self._answer_shown = False
         return [
-            PlayEarcon(Earcon.GOT_IT),
+            SayPhrase(Phrase.GOT_IT),
             SetStage(Stage.THINKING),
             SubmitTurn(token, self._session_id, path),
+            self._long_wait_timer(),
         ]
 
     def _show_answer(self, transcript: str | None, text: str) -> list[Effect]:
@@ -267,4 +276,9 @@ class Conversation:
             *effects,
             SetStage(Stage.THINKING),
             SubmitConfirmation(token, self._session_id, True),
+            self._long_wait_timer(),
         ]
+
+    def _long_wait_timer(self) -> StartTimer:
+        """Never cancelled: once the turn is over, its token is old and the event is ignored."""
+        return StartTimer(TimerKind.LONG_WAIT, self._design.long_wait_ms, self._token)

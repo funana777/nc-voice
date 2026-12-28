@@ -92,7 +92,8 @@ class RecordResult(enum.Enum):
 class PlaybackResult(enum.Enum):
     EOS = "eos"
     STOPPED = "stopped"  # stop_playback() was called
-    ERROR = "error"
+    ERROR = "error"  # the file cannot be read or decoded, or has no sound in it
+    OUTPUT_ERROR = "output_error"  # the sound output failed; the file may be good
 
 
 class Earcon(enum.Enum):
@@ -103,6 +104,13 @@ class Earcon(enum.Enum):
     ATTENTION = "attention"  # the agent waits for Confirm / Cancel
     LISTENING = "listening"  # with a screen reader: the microphone opens now
     ERROR = "error"  # the conversation ends with an error
+
+
+class Phrase(enum.Enum):
+    """Short spoken phrases while the user waits. Texts: ``config.PHRASES``."""
+
+    GOT_IT = "got_it"  # the moment the user stops talking; without it: Earcon.GOT_IT
+    STILL_WORKING = "still_working"  # the turn takes long; without it: nothing
 
 
 class AudioFormat(enum.Enum):
@@ -160,6 +168,7 @@ class ServerPart(enum.Enum):
 
 class TimerKind(enum.Enum):
     CONFIRM_TIMEOUT = "confirm_timeout"
+    LONG_WAIT = "long_wait"  # the turn is still THINKING
 
 
 class DeleteOutcome(enum.Enum):
@@ -239,6 +248,14 @@ class EarconDesign:
 class ConversationDesign:
     confirm_timeout_ms: int  # CONFIRMING without a choice -> end conversation
     session_title_format: str | None  # strftime format; None = let the server title it
+    long_wait_ms: int  # a turn that is still THINKING after this gets Phrase.STILL_WORKING
+
+
+@dataclass(frozen=True)
+class PhraseDesign:
+    texts: dict[Phrase, tuple[str, ...]]
+    max_play_ms: int  # a phrase that has not ended by then is stopped
+    max_age_s: int  # then the server speaks it again: the user may have chosen another voice
 
 
 @dataclass(frozen=True)
@@ -247,7 +264,7 @@ class NetworkDesign:
     connect_timeout_s: float
     read_timeout_s: float
     upload_read_timeout_s: float
-    poll_interval_s: float  # check_generation
+    poll_interval_s: float  # check_generation and text to speech
     generation_timeout_s: float  # give up waiting for one turn
     login_poll_interval_s: float
     login_timeout_s: float  # Login Flow v2 token lifetime
@@ -356,6 +373,7 @@ class Settings:
     user_id: str | None = None
     ca_file: str | None = None  # optional CA bundle for self-signed servers
     wake_word_enabled: bool = False
+    say_phrases: bool = True  # off: the GOT_IT sound instead
 
     @property
     def has_account(self) -> bool:
@@ -725,7 +743,7 @@ class PlayAnswer:
 
 @dataclass(frozen=True)
 class StopPlayback:
-    pass
+    """Silence the answer or the phrase now, and drop a sound that waits for the phrase."""
 
 
 @dataclass(frozen=True)
@@ -736,6 +754,14 @@ class CancelNetwork:
 @dataclass(frozen=True)
 class PlayEarcon:
     earcon: Earcon
+
+
+@dataclass(frozen=True)
+class SayPhrase:
+    """Play a phrase from this computer, or what replaces it. PlayAnswer and PlayEarcon
+    wait for its end; StopPlayback ends it at once."""
+
+    phrase: Phrase
 
 
 @dataclass(frozen=True)
@@ -786,7 +812,7 @@ class ConversationEnded:
 
 Effect = Union[
     ConversationStarted, SetStage, PrepareConversation, StartRecording, CancelRecording,
-    SubmitTurn, SubmitConfirmation, PlayAnswer, StopPlayback, CancelNetwork, PlayEarcon,
+    SubmitTurn, SubmitConfirmation, PlayAnswer, StopPlayback, CancelNetwork, PlayEarcon, SayPhrase,
     ShowUserText, ShowAssistantText, ShowConfirmation, HideConfirmation, ShowError,
     StartTimer, CancelTimer, ConversationEnded,
 ]
@@ -872,6 +898,23 @@ class AssistantBackend(Protocol):
         cancel: CancelToken,
         on_answer: AnswerCallback | None = None,
     ) -> TurnResult: ...
+
+
+class PhraseSource(Protocol):
+    """Implemented by phrases.PhraseCache. MAIN THREAD ONLY, never asks the server."""
+
+    def pick(self, phrase: Phrase) -> Path | None:
+        """The sound file to play now, or None if there is none."""
+
+    def discard(self, path: Path, *, keep: bool = False) -> None:
+        """The file could not be played. ``keep``: perhaps not because of the file."""
+
+
+class SpeechMaker(Protocol):
+    """Implemented by api.NCClient (WP2). BLOCKING: worker threads only."""
+
+    def make_speech(self, text: str, cancel: CancelToken) -> tuple[bytes, str]:
+        """Let the server speak ``text``: (audio, content type). Raises NCError subclasses."""
 
 
 class FileStore(Protocol):

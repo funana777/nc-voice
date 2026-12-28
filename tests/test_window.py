@@ -294,7 +294,7 @@ def test_closing_hides_the_window_and_ends_a_running_conversation(ui, stage):
     ui.window.stage_changed(stage, False)
     ui.window.close()
     assert not ui.window.get_visible()
-    running = stage not in (Stage.IDLE, Stage.ERROR)
+    running = stage is not Stage.IDLE  # after an error, a phrase may still be playing
     assert ui.log == ([("stop", StopSource.WINDOW_CLOSE)] if running else [])
     ui.window.present()  # the same window can be shown again
     assert ui.window.get_visible()

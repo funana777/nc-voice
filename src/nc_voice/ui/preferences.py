@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Settings dialog: account, shortcut, start at login, wake word, certificate."""
+"""Settings dialog: account, shortcut, phrases, start at login, wake word, certificate."""
 
 from __future__ import annotations
 
@@ -56,6 +56,7 @@ class PreferencesDeps:
     launcher_command: str
     enable_wake_word: Callable[[], WakeWordStatus]  # never listens without an account
     on_shortcut_changed: Callable[[], None]
+    on_phrases_changed: Callable[[], None]
 
 
 def _accelerator_label(binding: str) -> str:
@@ -77,6 +78,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         for group in (
             self._build_account(),
             self._build_shortcut(),
+            self._build_conversation(),
             self._build_background(),
             self._build_privacy(),
             self._build_advanced(),
@@ -119,6 +121,15 @@ class PreferencesDialog(Adw.PreferencesDialog):
             self._choices[binding] = (row, button)
             self._shortcut_group.add(row)
         return self._shortcut_group
+
+    def _build_conversation(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Conversation")
+        self._phrases_row = Adw.SwitchRow(
+            title="Say a short phrase while you wait", subtitle="Off: a soft sound instead"
+        )
+        self._phrases_row.connect("notify::active", self._phrases_switched)
+        group.add(self._phrases_row)
+        return group
 
     def _build_background(self) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title="In the Background")
@@ -164,9 +175,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
             self._account_row.set_subtitle(credentials.server)
         self._logout_button.set_visible(credentials is not None)
         self._refresh_shortcut()
-        self._refreshing = True
-        self._autostart_row.set_active(autostart.is_enabled())
-        self._refreshing = False
+        self._set_switch(self._phrases_row, self._deps.settings.load().say_phrases)
+        self._set_switch(self._autostart_row, autostart.is_enabled())
         self._refresh_wake_word()
         ca_file = self._deps.settings.load().ca_file
         self._ca_row.set_subtitle(ca_file or "Only for servers with their own certificate")
@@ -224,6 +234,13 @@ class PreferencesDialog(Adw.PreferencesDialog):
         hotkey.uninstall()
         self._refresh_shortcut()
         self._deps.on_shortcut_changed()
+
+    # ---- phrases -----------------------------------------------------------
+    def _phrases_switched(self, row: Adw.SwitchRow, _param: object) -> None:
+        if self._refreshing:
+            return
+        self._deps.settings.update(say_phrases=row.get_active())
+        self._deps.on_phrases_changed()
 
     # ---- start at login ----------------------------------------------------
     def _autostart_switched(self, row: Adw.SwitchRow, _param: object) -> None:

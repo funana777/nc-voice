@@ -24,6 +24,8 @@ from .types import (
     MissingPartsError,
     NCError,
     NetworkDesign,
+    Phrase,
+    PhraseDesign,
     RetentionDesign,
     ServerPart,
     Stage,
@@ -112,6 +114,17 @@ EARCON_SETTLE_MS = 250
 CONVERSATION = ConversationDesign(
     confirm_timeout_ms=60_000,
     session_title_format="NC Voice %Y-%m-%d %H:%M",
+    long_wait_ms=8_000,
+)
+
+# Spoken by the user's own server beforehand (phrases.py). English only in this version.
+PHRASES = PhraseDesign(
+    texts={
+        Phrase.GOT_IT: ("Okay, one moment.", "Let me check.", "I'm on it."),
+        Phrase.STILL_WORKING: ("Still working on it.",),
+    },
+    max_play_ms=5_000,
+    max_age_s=30 * 24 * 3600,
 )
 
 # ---------------------------------------------------------------------------
@@ -123,7 +136,7 @@ NETWORK = NetworkDesign(
     connect_timeout_s=10.0,
     read_timeout_s=30.0,
     upload_read_timeout_s=120.0,
-    poll_interval_s=2.0,
+    poll_interval_s=1.0,
     generation_timeout_s=600.0,
     login_poll_interval_s=2.0,
     login_timeout_s=1200.0,
@@ -343,6 +356,11 @@ def answers_dir() -> Path:
     return ensure_private_dirs(user_cache_dir() / "answers")
 
 
+def phrases_dir() -> Path:
+    """Sound files of the phrases, kept until logout (not created)."""
+    return user_cache_dir() / "phrases"
+
+
 def models_dir() -> Path:
     """Wake-word models (not created)."""
     return user_data_dir() / "models"
@@ -365,16 +383,16 @@ def data_dir() -> Path | None:
     return next((path for path in candidates if path.is_dir()), None)
 
 
-def write_private_file(path: Path, text: str) -> None:
-    """Atomically replace ``path`` with ``text``: mode 0600, directory created 0700.
+def write_private_file(path: Path, content: str | bytes) -> None:
+    """Atomically replace ``path`` with ``content``: mode 0600, directory created 0700.
 
     Readers see either the old or the new content, also after a crash.
     """
     ensure_private_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)  # 0600
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-            tmp.write(text)
+        with os.fdopen(fd, "wb") as tmp:
+            tmp.write(content.encode("utf-8") if isinstance(content, str) else content)
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_name, path)

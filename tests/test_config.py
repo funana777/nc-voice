@@ -22,10 +22,11 @@ def test_values_of_the_architecture():
     assert config.VOICE == t.VoiceDesign(50, -38.0, -45.0, 12.0, 300, -35.0, 200, 1200, 30_000, 8_000,
                                          6.0, 3_000, 6.0, 16_000, 24_000)
     assert config.RECORDING_FORMAT is t.AudioFormat.WAV
-    assert config.CONVERSATION == t.ConversationDesign(60_000, "NC Voice %Y-%m-%d %H:%M")
+    assert config.CONVERSATION == t.ConversationDesign(60_000, "NC Voice %Y-%m-%d %H:%M", 8_000)
     assert config.NETWORK == t.NetworkDesign(
-        "NC Voice (Linux)", 10.0, 30.0, 120.0, 2.0, 600.0, 2.0, 1200.0, 10.0, 3, 3, 2, 2, 0.5,
+        "NC Voice (Linux)", 10.0, 30.0, 120.0, 1.0, 600.0, 2.0, 1200.0, 10.0, 3, 3, 2, 2, 0.5,
         (502, 503, 504), ("GET", "HEAD", "PROPFIND", "DELETE", "OPTIONS", "SEARCH"), 5.0, 600.0, 120.0, 30.0, 5.0)
+    assert (config.PHRASES.max_play_ms, config.PHRASES.max_age_s) == (5_000, 30 * 86_400)
     assert config.SPEECH_MAX_CHARS == 4000
     assert config.RETENTION == t.RetentionDesign(172_800, 1_800, "nc-voice-", 14_400)
     assert config.WAKE_WORD.grammar == ("hey next cloud", "[unk]")
@@ -44,6 +45,7 @@ def test_values_of_the_architecture():
 @pytest.mark.parametrize("table, enum", [
     (config.STAGES, t.Stage),
     (config.EARCONS.sounds, t.Earcon),
+    (config.PHRASES.texts, t.Phrase),
     (config.ERROR_MESSAGES, t.ErrorKind),
     (config.TRAY, t.TrayState),
     (config.MISSING_PART_MESSAGES, t.ServerPart),
@@ -68,7 +70,8 @@ def test_xdg_directories_follow_the_environment(xdg_dirs):
     assert config.models_dir() == xdg_dirs["XDG_DATA_HOME"] / "nc-voice/models"
     assert config.venv_dir() == xdg_dirs["XDG_DATA_HOME"] / "nc-voice/venv"
     assert not config.user_config_dir().exists()
-    assert not config.models_dir().exists()
+    assert config.phrases_dir() == xdg_dirs["XDG_CACHE_HOME"] / "nc-voice/phrases"
+    assert not config.models_dir().exists() and not config.phrases_dir().exists()
     for directory in (config.recordings_dir(), config.answers_dir()):
         assert directory.parent == xdg_dirs["XDG_CACHE_HOME"] / "nc-voice"
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
@@ -93,6 +96,8 @@ def test_data_dir_override(monkeypatch, tmp_path):
 
 def test_write_private_file_is_atomic(tmp_path, monkeypatch):
     path = tmp_path / "sub" / "file.json"
+    config.write_private_file(path, b"bytes \xff")
+    assert path.read_bytes() == b"bytes \xff"
     config.write_private_file(path, "old")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
@@ -110,7 +115,7 @@ def test_write_private_file_is_atomic(tmp_path, monkeypatch):
 def test_session_title(monkeypatch):
     now = time.mktime((2026, 12, 24, 10, 15, 0, 0, 0, -1))
     assert config.session_title(now) == "NC Voice 2026-12-24 10:15"
-    monkeypatch.setattr(config, "CONVERSATION", t.ConversationDesign(1, None))
+    monkeypatch.setattr(config, "CONVERSATION", t.ConversationDesign(1, None, 1))
     assert config.session_title(now) is None
 
 
