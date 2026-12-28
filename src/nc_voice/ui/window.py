@@ -173,7 +173,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._title = Adw.WindowTitle(title=config.APP_NAME)
         header = Adw.HeaderBar(title_widget=self._title)
         self._mute_button = Gtk.ToggleButton(
-            icon_name=f"{config.APP_ID}-muted-symbolic", action_name="app.mute", focus_on_click=False,
+            icon_name="audio-input-microphone-symbolic", action_name="app.mute", focus_on_click=False,
             tooltip_text="Mute microphone (Ctrl+M)",
         )
         self._mute_button.update_property([Gtk.AccessibleProperty.LABEL], ["Mute microphone"])
@@ -334,6 +334,9 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
     def set_muted(self, muted: bool) -> None:
         """Show whether the user muted the microphone."""
         self._muted = muted
+        icon = f"{config.APP_ID}-muted-symbolic" if muted else "audio-input-microphone-symbolic"
+        self._mute_button.set_icon_name(icon)
+        self._mute_button.set_tooltip_text(f"{'Unmute' if muted else 'Mute'} microphone (Ctrl+M)")
         self._refresh()
         if self._stage not in (*_SILENT_STAGES, Stage.MUTED):  # the stage "Muted" is announced by itself
             text = "Microphone muted" if muted else "Microphone no longer muted"

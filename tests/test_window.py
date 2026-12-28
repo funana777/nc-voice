@@ -539,6 +539,16 @@ def test_mute_is_spoken_when_nothing_records(ui, spoken):
     assert spoken == ["Microphone muted", "Microphone no longer muted", "Muted"]
 
 
+def test_mute_button_is_crossed_out_only_while_muted(ui):
+    button = ui.window._mute_button
+    looks = []
+    for muted in (False, True, False):
+        ui.window.set_muted(muted)
+        looks.append((button.get_icon_name(), button.get_tooltip_text()))
+    assert looks[0] == looks[2] == ("audio-input-microphone-symbolic", "Mute microphone (Ctrl+M)")
+    assert looks[1] == (f"{config.APP_ID}-muted-symbolic", "Unmute microphone (Ctrl+M)")
+
+
 def test_a_held_key_mutes_only_once(ui):
     from gi.repository import Gdk, Gio
 

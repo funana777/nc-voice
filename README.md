@@ -144,7 +144,8 @@ Tip: switch on **Start at login** in the settings. Then the shortcut works right
 Mute is for NC Voice only. Your calls and other apps still hear you.
 
 - **In the top bar:** NC Voice icon > **Mute microphone**. The same place unmutes.
-- **In the window:** the button with the crossed-out microphone, or **Ctrl+M**.
+- **In the window:** the microphone button at the top, or **Ctrl+M**.
+  It is crossed out only while muted.
 - **From anywhere:** set up the shortcut once: Settings > **Mute Shortcut** > **Alt+Super+M** > **Set Up**.
 
 You should see: a crossed-out microphone in the top bar, as long as NC Voice is muted.
