@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, claude/trusting-davinci-otp5ee]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the packages of the app
+        run: |
+          # The list has one home: install.sh.
+          line=$(sed -n 's/^APT_LINE="sudo apt install \(.*\)"$/\1/p' scripts/install.sh)
+          test -n "$line"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $line
+
+      - name: Install the test tools
+        run: sudo apt-get install -y --no-install-recommends python3-pytest python3-venv xvfb xauth dbus-daemon espeak-ng openssl
+
+      - name: Run all tests
+        run: scripts/run-tests.sh -rs
