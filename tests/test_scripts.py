@@ -589,15 +589,8 @@ def test_readme_download_errors_lead_to_the_right_step() -> None:
 
     assert "step 4" in advice("already exists")
     assert "internet" in advice("Could not resolve host")
-    assert "#the-download-asks-for-a-login" in advice("Username for")
+    assert "step 3" in advice("Username for")
     assert not any("`fatal:`" in line.split("|")[1] for line in rows)  # says nothing about the cause
-
-
-def test_readme_github_login_explains_the_code() -> None:
-    text = (ROOT / "README.md").read_text()
-    login = text[text.index("gh auth login"):text.index("gh repo clone")]
-    steps = ["code", "Ctrl+Shift+C", "**Enter**", "browser", "Authorize", "Logged in as"]
-    assert [login.index(step) for step in steps] == sorted(login.index(step) for step in steps)
 
 
 def test_readme_status_matches_the_tests() -> None:

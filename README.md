@@ -8,7 +8,7 @@ Talk with your Nextcloud Assistant. Hands-free, on Ubuntu.
 
 You speak. It answers out loud. Then it listens again.
 
-> **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
+> **NC Voice is a personal project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
 **Status: version 0.2.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
 So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
@@ -269,7 +269,7 @@ It lists what it kept, for example your settings and the download for "Hey Nextc
 | `Abort.` or a line with `E:` while installing packages | Check your internet. Close other update windows. Then run `sudo apt update` and the command again. At `[Y/n]`, press **Enter**. |
 | `already exists and is not an empty directory` while downloading | You already have it. Go on with step 4 of [Install](#install). |
 | `unable to access` or `Could not resolve host` while downloading | Check your internet. Then run the command again. |
-| `Username for 'https://github.com':`, `Authentication failed` or `not found` while downloading | See [The download asks for a login](#the-download-asks-for-a-login). |
+| `Username for 'https://github.com':`, `Authentication failed` or `not found` while downloading | The address is wrong. Press **Ctrl+C**. Then copy the command from step 3 of [Install](#install) again. |
 | `ONE STEP LEFT` after installing | Run the command it shows. |
 | `nc-voice: command not found` | Use `~/.local/bin/nc-voice`, or log out of Ubuntu and in again. |
 | "... is not set up on your server" | Ask your admin to set up that part. |
@@ -298,38 +298,8 @@ Still stuck? Quit NC Voice. Then start it like this and read the messages in the
 ~/.local/bin/nc-voice --debug
 ```
 
-### The download asks for a login
-
-Then you need access to the project on GitHub. Press **Ctrl+C** first.
-
-1. Install the GitHub tool.
-
-   ```bash
-   sudo apt install gh
-   ```
-
-2. Start the login. Press **Enter** at every question, until you see a code.
-
-   ```bash
-   gh auth login
-   ```
-
-   The Terminal shows a code like `ABCD-1234`. Select it and press **Ctrl+Shift+C** to copy it.
-   Then press **Enter**. Your browser opens.
-
-   In the browser: log in to GitHub, paste the code and click **Authorize**. Then go back to the Terminal.
-
-   You should see: `Logged in as` and your name.
-
-3. Download NC Voice.
-
-   ```bash
-   gh repo clone funana777/nc-voice ~/nc-voice
-   ```
-
-   You should see: your normal prompt again, without a line that starts with `fatal:`.
-
-Then go on with step 4 of [Install](#install).
+Found a problem? [Report it on GitHub](https://github.com/funana777/nc-voice/issues). Everybody can read it.
+So remove your server address and your name from the messages first.
 
 ### Another processor or Python version
 
