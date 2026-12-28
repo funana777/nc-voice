@@ -331,6 +331,7 @@ Then go on with step 4 of [Install](#install).
 - The wake word "Hey Nextcloud"
 - The short phrases while you wait
 - The keyboard shortcut
+- Locking the screen ends the conversation
 - One question in German: the answer came in German, but the voice of that server read it like English.
   See [Something does not work](#something-does-not-work).
 - Real actions, for example writing a message into a Talk channel.
@@ -354,7 +355,7 @@ Then go on with step 4 of [Install](#install).
 
 - Noisy rooms, and many different voices, accents and microphones
 - A server voice that speaks German, and other languages than English and German
-- The top bar icon and the lock screen on a real Ubuntu desktop
+- The top bar icon on a real Ubuntu desktop, after its fix
 - Nextcloud 36
 - A real screen reader
 
