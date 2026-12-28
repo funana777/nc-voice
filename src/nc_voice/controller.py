@@ -148,6 +148,8 @@ class Controller:
         # Microphone. It opens only when no sound plays and the previous recorder has closed.
         self._recording: Path | None = None  # from start_recording until its on_done
         self._waiting_token: int | None = None  # StartRecording that cannot run yet
+        self._recording_token: int | None = None  # of the recording whose result counts
+        self._muted = False
         self._cue_played = False  # for the waiting StartRecording
         self._earcon_timers: set[int] = set()  # one per earcon that is still playing
         self._quiet_callbacks: list[Callable[[], None]] = []
@@ -220,6 +222,21 @@ class Controller:
         else:
             self._quiet_callbacks.append(fn)
 
+    def set_muted(self, muted: bool) -> None:
+        """Close the microphone before this returns, and keep it closed until unmuted.
+
+        A conversation goes on: it waits in Stage.MUTED when it is the user's turn. What
+        was being recorded is thrown away. Unmuting starts a new recording."""
+        if muted == self._muted:
+            return
+        self._muted = muted
+        self._cue_played = False  # a sound from before the mute announces nothing any more
+        if muted and self._recording_token is not None:
+            self._wait_for_microphone(self._recording_token)
+            self._recording_token = None
+            self._audio.cancel_recording()
+        self._open_microphone_if_possible()
+
     def shutdown(self) -> None:
         """End a running conversation, release the audio devices and delete all local audio."""
         self.handle(Stop(StopSource.QUIT))
@@ -269,11 +286,10 @@ class Controller:
             case PrepareConversation(token=token):
                 self._start_prepare(token)
             case StartRecording(token=token):
-                self._waiting_token = token
-                self._cue_played = False
+                self._wait_for_microphone(token)
                 self._open_microphone_if_possible()
             case CancelRecording():
-                self._waiting_token = None
+                self._waiting_token = self._recording_token = None
                 self._audio.cancel_recording()
             case SubmitTurn(token=token, session_id=session_id, audio_path=path):
                 self._start_voice_turn(token, session_id, path)
@@ -408,8 +424,17 @@ class Controller:
             self._unlink(waiting.path)
         self._audio.stop_playback()
 
+    def _wait_for_microphone(self, token: int) -> None:
+        self._waiting_token = token
+        self._cue_played = False
+
     def _open_microphone_if_possible(self) -> None:
-        if self._waiting_token is None or not self.quiet or self._recording is not None:
+        if self._waiting_token is None or not self.quiet:
+            return
+        if self._muted:
+            self._notify("stage_changed", Stage.MUTED, False)
+            return
+        if self._recording is not None:
             return
         if self._listening_cue() and not self._cue_played:
             self._cue_played = True
@@ -418,7 +443,12 @@ class Controller:
         token, self._waiting_token = self._waiting_token, None
         path = self._recordings_dir / f"{uuid4().hex}.{self._extension}"
         self._recording = path
+        self._recording_token = token
         finished = False
+
+        def on_speech() -> None:
+            if self._recording_token == token:
+                self.handle(SpeechStarted(token))
 
         def on_done(result: RecordResult, recorded: Path | None) -> None:
             nonlocal finished
@@ -426,13 +456,17 @@ class Controller:
                 return
             finished = True
             self._recording = None
-            self.handle(RecordingFinished(token, result, recorded))
+            if self._recording_token == token:
+                self._recording_token = None
+                self.handle(RecordingFinished(token, result, recorded))
+            elif recorded is not None:  # stopped or muted: nobody wants it any more
+                self._unlink(recorded)
             self._open_microphone_if_possible()  # a new conversation may be waiting for this one
 
         self._notify("stage_changed", Stage.LISTENING, False)
         try:
             config.ensure_private_dirs(self._recordings_dir)  # a cleaning tool may have removed the cache
-            self._audio.start_recording(path, lambda: self.handle(SpeechStarted(token)), on_done)
+            self._audio.start_recording(path, on_speech, on_done)
         except Exception:
             log.exception("Could not open the microphone")
             on_done(RecordResult.ERROR, None)

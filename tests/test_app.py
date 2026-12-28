@@ -187,7 +187,7 @@ def make_app(monkeypatch):
         monkeypatch.setattr(app_module, "GLibScheduler", lambda: parts.scheduler)
         monkeypatch.setattr(app_module, "WakeWordService", FakeWakeWord)
         monkeypatch.setattr(app_module, "NCClient", lambda creds, ca_file=None: parts.client)
-        monkeypatch.setattr(app_module.hotkey, "current", lambda: None)
+        monkeypatch.setattr(app_module.hotkey, "current", lambda *_args: None)
         monkeypatch.setattr(
             account_module, "revoke_app_password",
             lambda creds, verify=True: parts.revoked.append(creds.login_name) or True,
@@ -742,6 +742,114 @@ def test_screen_stays_on_only_during_a_conversation(make_app, monkeypatch, cooki
     assert calls == [keep_on, *released] * 2
 
 
+# ---- mute ----------------------------------------------------------------------
+def test_mute_closes_the_microphone_and_the_conversation_waits(make_app):
+    from test_window import button, shown_texts
+
+    parts = make_app()
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.action("mute")
+    assert not parts.audio.mic_open and parts.app._controller.active
+    assert parts.window.get_title() == "NC Voice – Muted"
+    assert "Microphone muted" in shown_texts(parts.window)
+    parts.scheduler.advance(10 * 60_000)
+    assert parts.app._controller.active and not parts.audio.mic_open
+    assert parts.window._mute_button.get_active()
+    button(parts.window, "Unmute").emit("clicked")
+    assert parts.audio.mic_open and "(microphone on)" in parts.window.get_title()
+    assert not parts.window._mute_button.get_active()
+    parts.window._mute_button.emit("clicked")
+    assert not parts.audio.mic_open
+
+
+def test_mute_pauses_the_wake_word_until_unmuted(make_app):
+    parts = make_app(wake_word=True)
+    opened = parts.wake_word.opened
+    parts.action("mute")
+    assert parts.wake_word.status is WakeWordStatus.PAUSED
+    parts.wake_word.on_detected()  # heard just before
+    assert not parts.app._controller.active
+    # Nothing else opens it again.
+    lock_screen(parts, True)
+    lock_screen(parts, False)
+    parts.app._enable_wake_word()
+    parts.app._toggle(StartSource.HOTKEY)
+    assert parts.window.get_title() == "NC Voice – Muted"
+    parts.escape()
+    finish_sounds(parts)
+    assert parts.wake_word.opened == opened and not any(c[0] == "start_recording" for c in parts.audio.calls)
+    parts.action("mute")
+    assert parts.wake_word.status is WakeWordStatus.LISTENING
+
+
+def test_unmute_does_not_switch_the_wake_word_on(make_app):
+    parts = make_app()
+    parts.action("mute")
+    parts.action("mute")
+    assert parts.wake_word.status is WakeWordStatus.OFF
+
+
+def test_unmuting_behind_the_lock_screen_opens_nothing(make_app):
+    parts = make_app(wake_word=True)
+    parts.action("mute")
+    lock_screen(parts, True)
+    opened = parts.wake_word.opened
+    parts.action("mute")
+    assert parts.wake_word.opened == opened
+    lock_screen(parts, False)
+    assert parts.wake_word.status is WakeWordStatus.LISTENING
+
+
+def test_mute_command_does_not_open_the_window(make_app):
+    from gi.repository import GLib
+
+    parts = make_app(wake_word=True)
+    options = GLib.VariantDict.new(None)
+    options.insert_value("toggle-mute", GLib.Variant("b", True))
+    parts.app.do_command_line(SimpleNamespace(get_options_dict=lambda: options))
+    assert parts.app._muted and not parts.window.get_visible()
+    assert parts.app.do_handle_local_options(options) == 0  # this name is not on the bus: not running
+
+
+def test_held_mute_shortcut_never_ends_with_an_open_microphone(make_app, monkeypatch):
+    from nc_voice import app as app_module
+
+    parts, now = make_app(), [100.0]
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def press(after):
+        now[0] += after
+        parts.app._mute_command()
+        return parts.app._muted
+
+    assert [press(gap) for gap in (0, 0.5, 0.03, 0.03, 0.9)] == [True] * 5
+    assert press(1.5) is False
+    assert press(0.3) is True  # a mute is never ignored
+
+
+def test_mute_is_announced_without_a_tray(make_app):
+    parts = make_app()
+    parts.action("mute")
+    assert "wake-word" in parts.notifications
+    parts.action("mute")
+    assert "wake-word" not in parts.notifications
+
+
+def test_screen_may_turn_off_while_a_conversation_waits_for_unmute(make_app, monkeypatch):
+    from nc_voice.app import NCVoiceApp
+
+    parts, calls = make_app(), []
+    monkeypatch.setattr(NCVoiceApp, "inhibit", lambda *_args: calls.append("on") or 7)
+    monkeypatch.setattr(NCVoiceApp, "uninhibit", lambda *_args: calls.append("off"))
+    parts.app._toggle(StartSource.HOTKEY)
+    parts.action("mute")
+    assert calls == ["on", "off"]
+    parts.action("mute")
+    assert calls == ["on", "off", "on"]
+    parts.escape()
+    assert calls == ["on", "off", "on", "off"]
+
+
 # ---- confirmation behind another window ----------------------------------------
 def test_confirmation_is_announced_when_the_window_is_not_in_front(make_app, monkeypatch):
     action = PendingAction("Send Talk message", None, {"message": "secret"}, {})
@@ -1058,13 +1166,13 @@ def test_unexpected_shortcut_error_is_shown(make_app, monkeypatch):
 
     dialog = open_settings(make_app())
     toasts = []
-    monkeypatch.setattr(dialog, "_toast", toasts.append)
+    monkeypatch.setattr(dialog._shortcuts[0], "_on_error", toasts.append)
 
     def broken(*_args):
         raise RuntimeError("dconf")
 
     monkeypatch.setattr(hotkey, "install", broken)
-    dialog._install_shortcut(config.HOTKEY_DEFAULT)
+    dialog._shortcuts[0].install(config.HOTKEY_DEFAULT)
     assert toasts == ["Could not set up the shortcut."]
 
 
@@ -1081,6 +1189,9 @@ def test_tray_state_shows_the_microphone_first():
     for wake_word in WakeWordStatus:
         assert tray_state(Stage.LISTENING, wake_word) is TrayState.MIC_ON
         assert tray_state(Stage.THINKING, wake_word) is TrayState.BUSY
+        assert tray_state(Stage.LISTENING, wake_word, True) is TrayState.MIC_ON  # never hide an open one
+        for stage in set(Stage) - {Stage.LISTENING}:
+            assert tray_state(stage, wake_word, True) is TrayState.MUTED
     for stage in (Stage.IDLE, Stage.ERROR):
         assert tray_state(stage, WakeWordStatus.LISTENING) is TrayState.WAKE_WORD
         assert tray_state(stage, WakeWordStatus.PAUSED) is TrayState.IDLE
@@ -1121,11 +1232,11 @@ def test_start_repairs_the_commands_of_an_old_place(monkeypatch, tmp_path, make_
     link.parent.mkdir(parents=True)
     monkeypatch.setenv("NC_VOICE_LAUNCHER", str(script))
     commands = []
-    monkeypatch.setattr(hotkey, "update_command", commands.append)
+    monkeypatch.setattr(hotkey, "update_command", lambda command, _shortcut: commands.append(command))
     autostart.set_enabled(True, "/old/place/nc-voice")
     make_app().app._quit()  # not installed: a test copy must not take over
     assert commands == [] and "/old/place/" in autostart._path().read_text()
     link.symlink_to(script)
     make_app()
-    assert commands == [f"{link} --toggle"]
+    assert commands == [f"{link} --toggle", f"{link} --toggle-mute"]
     assert f"Exec={link} --background" in autostart._path().read_text()

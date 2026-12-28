@@ -198,7 +198,7 @@ def test_menu_click_can_use_the_token(desk):
     assert desk.tray.take_activation_token() is None
 
 
-@pytest.mark.parametrize("state", [TrayState.WAKE_WORD, TrayState.MIC_ON, TrayState.BUSY])
+@pytest.mark.parametrize("state", [TrayState.WAKE_WORD, TrayState.MIC_ON, TrayState.BUSY, TrayState.MUTED])
 def test_state_changes_icon_status_and_tooltip(desk, state):
     desk.tray.start()
     desk.tray.set_state(state)
@@ -214,8 +214,8 @@ def test_state_changes_icon_status_and_tooltip(desk, state):
 
 
 def test_microphone_states_look_different():
-    icons = [config.TRAY[s][0] for s in (TrayState.IDLE, TrayState.WAKE_WORD, TrayState.MIC_ON)]
-    assert len(set(icons)) == 3
+    icons = [config.TRAY[s][0] for s in (TrayState.IDLE, TrayState.WAKE_WORD, TrayState.MIC_ON, TrayState.MUTED)]
+    assert len(set(icons)) == 4
 
 
 def test_stop_removes_the_objects(desk):

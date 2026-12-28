@@ -330,6 +330,30 @@ def test_two_turns_that_end_with_silence(make_world):
     assert world.local_audio() == []
 
 
+@pytest.mark.parametrize("already_talking", [False, True])
+def test_after_unmuting_it_hears_the_user_and_answers(make_world, already_talking):
+    world = make_world(turn_script=[turn("You have two meetings.", transcript="What is on my calendar?")])
+    world.start()
+    world.listening()
+    world.mics.open()[0].get_by_name("talk").set_property("mute", False)
+    world.wait(500)
+    world.controller.set_muted(True)
+    assert world.mics.open() == []
+    world.wait(2_000)  # longer than the pause that ends a recording
+    assert world.stages()[-1] is Stage.MUTED and world.nc.files == {}
+    world.controller.set_muted(False)
+    world.listening()
+    if already_talking:
+        talk = world.mics.open()[0].get_by_name("talk")
+        talk.set_property("mute", False)
+        world.wait(2_000)
+        talk.set_property("mute", True)
+    else:
+        world.say_something()
+    world.until(lambda: ("You have two meetings.",) in world.args_of("assistant_text"), "the answer")
+    assert len(world.nc.files) == 1  # nothing from before the mute was sent
+
+
 def test_an_answer_without_sound_is_announced_before_listening(make_world):
     """F3: the attention sound, and only after it the microphone (the watcher checks this)."""
     world = make_world(turn_script=[turn("Read this.", audio=None)])
@@ -761,7 +785,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
                             lambda creds, ca_file=None: NCClient(creds, ca_file=ca_file, design=NETWORK))
         monkeypatch.setattr(app_module, "WakeWordService",
                             lambda runner, heard: WakeWordService(runner, heard, source_desc=wake_microphone))
-        monkeypatch.setattr(app_module.hotkey, "current", lambda: None)
+        monkeypatch.setattr(app_module.hotkey, "current", lambda *_args: None)
         app = app_module.NCVoiceApp()
         app.set_application_id(f"{config.APP_ID}.Test{time.monotonic_ns()}")
         app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_COMMAND_LINE)

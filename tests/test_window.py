@@ -522,11 +522,61 @@ def spoken(monkeypatch):
 
 def test_nothing_is_spoken_into_the_microphone(ui, spoken):
     ui.window.stage_changed(Stage.STARTING, False)
+    ui.window.set_muted(True)
+    ui.window.set_muted(False)
     ui.window.stage_changed(Stage.LISTENING, False)
     ui.window.stage_changed(Stage.LISTENING, True)
+    ui.window.set_muted(True)
     assert spoken == []
     ui.window.stage_changed(Stage.THINKING, False)
     assert spoken == ["Thinking"]
+
+
+def test_mute_is_spoken_when_nothing_records(ui, spoken):
+    ui.window.set_muted(True)
+    ui.window.set_muted(False)
+    ui.window.stage_changed(Stage.MUTED, False)
+    assert spoken == ["Microphone muted", "Microphone no longer muted", "Muted"]
+
+
+def test_mute_button_is_crossed_out_only_while_muted(ui):
+    button = ui.window._mute_button
+    looks = []
+    for muted in (False, True, False):
+        ui.window.set_muted(muted)
+        looks.append((button.get_icon_name(), button.get_tooltip_text()))
+    assert looks[0] == looks[2] == ("audio-input-microphone-symbolic", "Mute microphone (Ctrl+M)")
+    assert looks[1] == (f"{config.APP_ID}-muted-symbolic", "Unmute microphone (Ctrl+M)")
+
+
+def test_a_held_key_mutes_only_once(ui):
+    from gi.repository import Gdk, Gio
+
+    application = ui.window.get_application()
+    application.add_action(Gio.SimpleAction.new("mute", None))  # without it, the button is off
+    present(ui.window)
+    ctrl, none = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType(0)
+
+    def press(state):
+        return ui.window._keys.emit("key-pressed", Gdk.KEY_m, 58, state)
+
+    ui.window._held_keys.clear()
+    assert [press(ctrl) for _ in range(3)] == [False, True, True]
+    ui.window._keys.emit("key-released", Gdk.KEY_m, 58, ctrl)
+    assert not press(ctrl)
+    assert not press(none)  # other held keys repeat as usual
+    ui.window._mute_button.grab_focus()
+    assert press(none)
+    application.remove_action("mute")
+
+
+def test_mute_button_never_gets_the_focus_by_itself(ui):
+    present(ui.window)
+    ui.window._start_button.grab_focus()
+    ui.window.stage_changed(Stage.STARTING, False)
+    iterate(timeout=0.4)
+    assert ui.window.get_focus() not in (ui.window._mute_button, ui.window._unmute_button)
+    assert not ui.window._mute_button.get_focus_on_click()
 
 
 def test_login_steps_and_errors_are_spoken(ui, spoken):

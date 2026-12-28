@@ -34,6 +34,7 @@ class Stage(enum.Enum):
     IDLE = "idle"
     STARTING = "starting"  # checking the server, creating the chat session
     LISTENING = "listening"  # microphone on
+    MUTED = "muted"  # it would listen, but the user muted the microphone
     THINKING = "thinking"  # upload, generate, poll, download
     SPEAKING = "speaking"  # playing the spoken answer, microphone off
     CONFIRMING = "confirming"  # agent waits for Confirm / Cancel
@@ -199,6 +200,7 @@ class TrayState(enum.Enum):
     WAKE_WORD = "wake_word"  # wake-word icon, Status=Active, mic on locally
     MIC_ON = "mic_on"  # listening icon, Status=NeedsAttention
     BUSY = "busy"  # app icon, Status=Active (thinking / speaking / confirming)
+    MUTED = "muted"  # crossed-out microphone, Status=Active, in every stage
 
 
 # ===========================================================================

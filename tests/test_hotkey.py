@@ -173,3 +173,23 @@ def test_update_command_changes_only_an_installed_shortcut(run):
         "hotkey.update_command('/new --toggle')\n"
         "print(json.dumps([before, entry(config.HOTKEY_DCONF_PATH)]))"
     ) == [[[], ["", "", ""]], [config.HOTKEY_NAME, "/new --toggle", config.HOTKEY_ALTERNATIVE]]
+
+
+def test_mute_shortcut_is_a_second_one_of_its_own(run):
+    result = run(
+        "hotkey.install('/opt/nc-voice --toggle')\n"
+        "free = [hotkey.find_conflicts(b, hotkey.MUTE) for b in hotkey.MUTE.bindings]\n"
+        "taken = hotkey.install('/opt/nc-voice --toggle-mute', config.HOTKEY_DEFAULT, hotkey.MUTE)\n"
+        "done = hotkey.install('/opt/nc-voice --toggle-mute', shortcut=hotkey.MUTE)\n"
+        "hotkey.update_command('/new --toggle-mute', hotkey.MUTE)\n"
+        "both = [paths(), entry(hotkey.MUTE.path), hotkey.current(), hotkey.current(hotkey.MUTE)]\n"
+        "hotkey.uninstall()\n"
+        "print(json.dumps([free, len(taken), done, both, hotkey.current(), hotkey.current(hotkey.MUTE)]))"
+    )
+    assert result == [
+        [[], []], 1, [],
+        [[config.HOTKEY_DCONF_PATH, config.MUTE_HOTKEY_DCONF_PATH],
+         [config.MUTE_HOTKEY_NAME, "/new --toggle-mute", config.MUTE_HOTKEY_DEFAULT],
+         config.HOTKEY_DEFAULT, config.MUTE_HOTKEY_DEFAULT],
+        None, config.MUTE_HOTKEY_DEFAULT,
+    ]

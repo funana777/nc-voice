@@ -58,6 +58,7 @@ from .worker import GLibScheduler, Worker  # noqa: E402
 log = logging.getLogger(__name__)
 
 _ITEM_TOGGLE = 1
+_ITEM_MUTE = 6
 _NOTIFICATION_ID = "wake-word"
 _CONFIRM_NOTIFICATION_ID = "confirm"
 _WAKE_WORD_OFF_NOTIFICATION_ID = "wake-word-off"
@@ -94,16 +95,19 @@ def _update_installed_commands() -> None:
         return  # started from a checkout that is not installed
     command = launcher_command()
     try:
-        hotkey.update_command(f"{command} --toggle")
+        for shortcut in (hotkey.TOGGLE, hotkey.MUTE):
+            hotkey.update_command(f"{command} {shortcut.option}", shortcut)
         autostart.update_command(command)
     except Exception:
         log.exception("Could not check the shortcut and the autostart entry")
 
 
-def tray_state(stage: Stage, wake_word: WakeWordStatus) -> TrayState:
+def tray_state(stage: Stage, wake_word: WakeWordStatus, muted: bool = False) -> TrayState:
     """What the tray shows. An open microphone always wins."""
     if stage is Stage.LISTENING:
         return TrayState.MIC_ON
+    if muted:
+        return TrayState.MUTED
     if stage not in (Stage.IDLE, Stage.ERROR):
         return TrayState.BUSY
     if wake_word is WakeWordStatus.LISTENING:
@@ -144,6 +148,7 @@ class NCVoiceApp(Adw.Application):
         )
         for name, description in (
             ("toggle", "Start or stop a conversation"),
+            ("toggle-mute", "Mute or unmute the microphone of the running app"),
             ("background", "Start without showing the window"),
             ("version", "Print the version and exit"),
             ("debug", "Write more details to the log"),
@@ -163,8 +168,11 @@ class NCVoiceApp(Adw.Application):
         self._quit_timer = 0
         self._screen_lock: ScreenLock | None = None
         self._locked = False  # the GNOME screen lock is on
+        self._muted = False  # by the user, until they unmute or quit
+        self._mute_command_at = -config.MUTE_REPEAT_S  # time.monotonic()
         self._login_refused = False  # the window asks for a new login, but the account is kept
-        self._idle_inhibitor = 0  # keeps the screen on during a conversation
+        self._keep_screen_on = False  # during a conversation
+        self._idle_inhibitor = 0  # 0 also if the desktop does not support it
 
     # ---- GApplication ------------------------------------------------------
     def do_handle_local_options(self, options: GLib.VariantDict) -> int:
@@ -173,7 +181,21 @@ class NCVoiceApp(Adw.Application):
             return 0
         if options.contains("debug"):
             logging.getLogger("nc_voice").setLevel(logging.DEBUG)
+        if options.contains("toggle-mute") and not self._is_running():
+            print("NC Voice is not running.")  # nothing to mute: do not start it for that
+            return 0
         return -1
+
+    def _is_running(self) -> bool:
+        try:
+            reply = Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                GLib.Variant("(s)", (self.get_application_id(),)), GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE, -1, None,
+            )
+        except GLib.Error:
+            return False
+        return reply.unpack()[0]
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
@@ -226,6 +248,8 @@ class NCVoiceApp(Adw.Application):
             logging.getLogger("nc_voice").setLevel(logging.DEBUG)
         if options.contains("toggle"):
             self._toggle(StartSource.HOTKEY)
+        elif options.contains("toggle-mute"):
+            self._mute_command()
         elif not options.contains("background"):
             self.activate()
         return 0
@@ -264,6 +288,10 @@ class NCVoiceApp(Adw.Application):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _action, _value, run=callback: run())
             self.add_action(action)
+        self._mute_action = Gio.SimpleAction.new_stateful("mute", None, GLib.Variant("b", False))
+        self._mute_action.connect("activate", lambda *_args: self._toggle_mute())
+        self.add_action(self._mute_action)
+        self.set_accels_for_action("app.mute", ["<Control>m"])
         self.set_accels_for_action("win.stop", ["Escape"])
         self.set_accels_for_action("win.confirm", ["Return", "KP_Enter"])
         self.set_accels_for_action("app.preferences", ["<Control>comma"])
@@ -278,6 +306,7 @@ class NCVoiceApp(Adw.Application):
             icon_theme_path=icons,
             items=[
                 TrayMenuItem(_ITEM_TOGGLE, "Start conversation", self._from_tray(self._tray_toggle)),
+                TrayMenuItem(_ITEM_MUTE, "Mute microphone", self._toggle_mute),
                 TrayMenuItem(2, "Show window", self._from_tray(self.activate)),
                 TrayMenuItem(3, "", None, separator=True),
                 TrayMenuItem(4, "Settings", self._from_tray(self._show_preferences)),
@@ -407,7 +436,7 @@ class NCVoiceApp(Adw.Application):
             self._controller.handle(Toggle(source))
 
     def _wake_word_heard(self) -> None:
-        if self._credentials is not None and not self._locked and not self._window.logging_in:
+        if self._wake_word_allowed and not self._window.logging_in:
             self._controller.handle(Start(StartSource.WAKE_WORD))
 
     def _conversation_started(self) -> None:
@@ -416,14 +445,52 @@ class NCVoiceApp(Adw.Application):
         if self._tray is not None:
             self._tray.set_item_label(_ITEM_TOGGLE, "Stop conversation")
         self._window.present()
-        # Talking does not count as activity. GNOME would turn the screen off after a few
-        # minutes and report it like a lock, which ends the conversation.
-        self._idle_inhibitor = self.inhibit(
-            self._window, Gtk.ApplicationInhibitFlags.IDLE, "A conversation is running")
+        self._update_idle_inhibitor()
+
+    def _update_idle_inhibitor(self) -> None:
+        """Talking does not count as activity. GNOME would turn the screen off after a few
+        minutes and report it like a lock, which ends the conversation. That is right for a
+        conversation that only waits for the user to unmute."""
+        wanted = self._controller.active and self._stage is not Stage.MUTED
+        if wanted == self._keep_screen_on:
+            return
+        self._keep_screen_on = wanted
+        if wanted:
+            self._idle_inhibitor = self.inhibit(
+                self._window, Gtk.ApplicationInhibitFlags.IDLE, "A conversation is running")
+        elif self._idle_inhibitor:
+            self.uninhibit(self._idle_inhibitor)
+            self._idle_inhibitor = 0
 
     def _stage_changed(self, stage: Stage) -> None:
         self._stage = stage
         self._update_tray()
+        self._update_idle_inhibitor()
+
+    def _mute_command(self) -> None:
+        """The GNOME shortcut. Held keys repeat it: that must not open the microphone again."""
+        now = time.monotonic()
+        repeated = now - self._mute_command_at < config.MUTE_REPEAT_S
+        self._mute_command_at = now
+        if not (self._muted and repeated):
+            self._toggle_mute()
+
+    def _toggle_mute(self) -> None:
+        """Close the microphone for the conversation and the wake word, or allow it again."""
+        if self._quitting:
+            return
+        self._muted = not self._muted
+        self._controller.set_muted(self._muted)
+        if self._muted:
+            self._wake_word.pause()
+        else:
+            self._controller.when_quiet(self._resume_wake_word)
+        self._mute_action.set_state(GLib.Variant("b", self._muted))
+        self._window.set_muted(self._muted)
+        if self._tray is not None:
+            self._tray.set_item_label(_ITEM_MUTE, "Unmute microphone" if self._muted else "Mute microphone")
+        self._update_tray()
+        self._update_notification()
 
     def _confirmation_requested(self) -> None:
         """The answer is due in one minute, but the window may be hidden behind another one."""
@@ -437,9 +504,7 @@ class NCVoiceApp(Adw.Application):
 
     def _conversation_ended(self, error: AppError | None) -> None:
         self.lookup_action("preferences").set_enabled(True)
-        if self._idle_inhibitor:
-            self.uninhibit(self._idle_inhibitor)
-            self._idle_inhibitor = 0
+        self._update_idle_inhibitor()
         if self._tray is not None:
             self._tray.set_item_label(_ITEM_TOGGLE, "Start conversation")
         self._login_refused = error is not None and error.kind is ErrorKind.AUTH
@@ -460,9 +525,10 @@ class NCVoiceApp(Adw.Application):
 
     @property
     def _wake_word_allowed(self) -> bool:
-        """Not without an account, not behind the lock screen, and not on the login page
-        after a refused login: it does not show that the microphone is on."""
-        return self._credentials is not None and not self._locked and not self._login_refused
+        """Not without an account, not while muted, not behind the lock screen, and not on the
+        login page after a refused login: it does not show that the microphone is on."""
+        return (self._credentials is not None and not self._muted and not self._locked
+                and not self._login_refused)
 
     # ---- microphone indicators ---------------------------------------------
     def _enable_wake_word(self) -> WakeWordStatus:
@@ -501,11 +567,18 @@ class NCVoiceApp(Adw.Application):
 
     def _update_tray(self) -> None:
         if self._tray is not None:
-            self._tray.set_state(tray_state(self._stage, self._wake_word.status))
+            self._tray.set_state(tray_state(self._stage, self._wake_word.status, self._muted))
 
     def _update_notification(self) -> None:
-        """Without a tray and a window, a notification says that the microphone is on."""
+        """Without a tray and a window, a notification says that the microphone is on, or muted."""
         visible = self._window.get_visible() or (self._tray is not None and self._tray.registered)
+        if self._muted and not visible and not self._quitting:
+            notification = Gio.Notification.new("NC Voice is muted")
+            notification.set_body("Its microphone is off until you unmute it.")
+            notification.set_default_action("app.show")
+            notification.add_button("Unmute", "app.mute")
+            self.send_notification(_NOTIFICATION_ID, notification)
+            return
         if visible or self._quitting or self._wake_word.status is not WakeWordStatus.LISTENING:
             self.withdraw_notification(_NOTIFICATION_ID)
             return

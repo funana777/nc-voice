@@ -317,7 +317,7 @@ print_leftovers() {
     done
     echo "Also kept, if you did not remove them in the app first:"
     echo "  the login in your keyring (app \"Passwords and Keys\")"
-    echo "  the keyboard shortcut (Settings > Keyboard > Custom Shortcuts)"
+    echo "  the keyboard shortcuts named \"NC Voice: ...\" (Settings > Keyboard > Custom Shortcuts)"
 }
 
 do_uninstall() {
