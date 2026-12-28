@@ -87,7 +87,7 @@ def turn(situation="thinking", **kw):
 
 SAID = [ShowUserText(QUESTION), ShowAssistantText(ANSWER)]
 SUBMIT = [SayPhrase(Phrase.GOT_IT), SetStage(Stage.THINKING), SubmitTurn(3, SID, WAV),
-          StartTimer(TimerKind.LONG_WAIT, 8_000, 3)]
+          StartTimer(TimerKind.LONG_WAIT, 15_000, 3)]
 
 ROWS = {
     "idle-toggle": ("idle", Toggle(StartSource.TRAY), [ConversationStarted(StartSource.TRAY), StopPlayback(),
@@ -96,8 +96,8 @@ ROWS = {
                    SetStage(Stage.STARTING), PrepareConversation(1)], S.PREPARING, 1),
     "idle-stop": ("idle", Stop(StopSource.ESCAPE), [StopPlayback()], S.IDLE, 0),  # a phrase after an error
     # The timer is never cancelled: after the turn its token is old.
-    **{f"long-wait-{s}": (s, TimerFired(TimerKind.LONG_WAIT, TOKENS[s]), [SayPhrase(Phrase.STILL_WORKING)],
-                          S.THINKING, TOKENS[s])
+    **{f"long-wait-{s}": (s, TimerFired(TimerKind.LONG_WAIT, TOKENS[s]), [SayPhrase(Phrase.STILL_WORKING),
+                          StartTimer(TimerKind.LONG_WAIT, 15_000, TOKENS[s])], S.THINKING, TOKENS[s])
        for s in ("thinking", "thinking_confirm", "answered", "answered_confirm")},
     "long-wait-too-late": ("speaking", TimerFired(TimerKind.LONG_WAIT, 3), [], S.SPEAKING, 4),
     "prepare-done": ("preparing", PrepareDone(1, SID), listen(2), S.LISTENING, 2),
@@ -162,7 +162,7 @@ ROWS = {
        for r in PlaybackResult},
     "confirm": ("confirming", ConfirmChoice(True),
                 [*HIDE, SetStage(Stage.THINKING), SubmitConfirmation(5, SID, True),
-                 StartTimer(TimerKind.LONG_WAIT, 8_000, 5)], S.THINKING, 5),
+                 StartTimer(TimerKind.LONG_WAIT, 15_000, 5)], S.THINKING, 5),
     "confirm-cancel": ("confirming", ConfirmChoice(False), [*HIDE, *end(EndReason.CONFIRM_CANCELLED)], S.IDLE, 5),
     "confirm-timeout": ("confirming", TimerFired(TimerKind.CONFIRM_TIMEOUT, 4),
                         [HideConfirmation(), *end(EndReason.CONFIRM_TIMEOUT)], S.IDLE, 5),
@@ -263,13 +263,16 @@ def test_confirmation_prompt():
 
 
 def test_timers_come_from_the_design():
-    machine = Conversation(ConversationDesign(confirm_timeout_ms=5, session_title_format=None, long_wait_ms=7))
+    machine = Conversation(ConversationDesign(confirm_timeout_ms=5, session_title_format=None, long_waits_ms=(7, 10)))
     for step in TO["confirming"][:-1]:
         machine.handle(step(machine))
     effects = machine.handle(TurnDone(machine.token, make_turn_result(pending_actions=(ACTION,))))
     assert StartTimer(TimerKind.CONFIRM_TIMEOUT, 5, machine.token) in effects
     effects = machine.handle(ConfirmChoice(True))
     assert StartTimer(TimerKind.LONG_WAIT, 7, machine.token) in effects
+    fired = TimerFired(TimerKind.LONG_WAIT, machine.token)
+    assert machine.handle(fired) == [SayPhrase(Phrase.STILL_WORKING), StartTimer(TimerKind.LONG_WAIT, 3, machine.token)]
+    assert machine.handle(fired) == [SayPhrase(Phrase.STILL_WORKING)]  # the last one
 
 
 @pytest.mark.parametrize("seed", range(20))

@@ -86,7 +86,7 @@ Browser did not open? Click **Copy link** and paste the address into your browse
    You should hear: a short phrase, for example "Let me check." You should see: **Thinking**.
    (Right after the first login you may hear a soft sound instead. The phrases are not ready yet.)
 3. Wait. A slow server can take a while. That is normal.
-   After about 8 seconds you hear "Still working on it."
+   If it takes long, you hear a phrase again after 15, 30 and 60 seconds, for example "Still working on it."
    You should hear: the answer. Its text is in the window too.
 4. The red microphone comes back. Just keep talking.
 5. Finished? Say nothing for 8 seconds, or press **Esc**.
@@ -110,6 +110,9 @@ Closing the window does not quit the app. To quit: top bar icon > **Quit**.
 ## The short phrases while you wait
 
 NC Voice says "Okay, one moment.", "Let me check." or "I'm on it." when you stop talking.
+If the answer takes long, it says "Still working on it.", "This takes a bit longer." or "I'm still on it."
+after 15, 30 and 60 seconds.
+
 Your own server speaks them, once, in its own voice. NC Voice keeps the sound files on your computer.
 
 The phrases are **English** in this version, also if you speak another language.
@@ -321,10 +324,12 @@ Then go on with step 4 of [Install](#install).
 
 ## What has been tested
 
-**Tested by a person, with version 0.1.0, on a real Ubuntu desktop and a real production server:**
+**Tested by a person, on a real Ubuntu desktop and a real production server:**
 
 - Whole conversations with a real microphone and a human voice
 - The wake word "Hey Nextcloud"
+- The short phrases while you wait
+- The keyboard shortcut
 - Real actions, for example writing a message into a Talk channel.
   You confirm an action with a click or **Enter**, not by voice.
 
@@ -344,10 +349,9 @@ Then go on with step 4 of [Install](#install).
 
 **Not tested yet:**
 
-- The short phrases with real speakers and a real microphone
 - Noisy rooms, and many different voices, accents and microphones
 - German and other languages, with a human voice
-- The keyboard shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
+- The top bar icon and the lock screen on a real Ubuntu desktop
 - Nextcloud 36
 - A real screen reader
 

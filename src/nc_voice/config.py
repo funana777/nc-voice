@@ -114,14 +114,14 @@ EARCON_SETTLE_MS = 250
 CONVERSATION = ConversationDesign(
     confirm_timeout_ms=60_000,
     session_title_format="NC Voice %Y-%m-%d %H:%M",
-    long_wait_ms=8_000,
+    long_waits_ms=(15_000, 30_000, 60_000),
 )
 
 # Spoken by the user's own server beforehand (phrases.py). English only in this version.
 PHRASES = PhraseDesign(
     texts={
         Phrase.GOT_IT: ("Okay, one moment.", "Let me check.", "I'm on it."),
-        Phrase.STILL_WORKING: ("Still working on it.",),
+        Phrase.STILL_WORKING: ("Still working on it.", "This takes a bit longer.", "I'm still on it."),
     },
     max_play_ms=5_000,
     max_age_s=30 * 24 * 3600,

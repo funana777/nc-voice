@@ -85,6 +85,7 @@ class Conversation:
         self._session_id: int | None = None
         self._voice_turn = True  # False while a confirmation turn is running
         self._answer_shown = False  # of the running turn: its text came before its speech
+        self._long_waits = 0  # of the running turn: how many of long_waits_ms have a timer
         self._pending: tuple[PendingAction, ...] = ()  # shown after the answer was spoken
 
     @property
@@ -134,7 +135,7 @@ class Conversation:
             case ConvState.THINKING, TurnDone():
                 return self._turn_done(event.result)
             case ConvState.THINKING, TimerFired(kind=TimerKind.LONG_WAIT):
-                return [SayPhrase(Phrase.STILL_WORKING)]
+                return [SayPhrase(Phrase.STILL_WORKING), *self._next_long_wait()]
             case ConvState.THINKING, TurnFailed():
                 self._next_token()
                 return self._fail(event.error)
@@ -216,11 +217,12 @@ class Conversation:
         self._state = ConvState.THINKING
         self._voice_turn = True
         self._answer_shown = False
+        self._long_waits = 0
         return [
             SayPhrase(Phrase.GOT_IT),
             SetStage(Stage.THINKING),
             SubmitTurn(token, self._session_id, path),
-            self._long_wait_timer(),
+            *self._next_long_wait(),
         ]
 
     def _show_answer(self, transcript: str | None, text: str) -> list[Effect]:
@@ -272,13 +274,21 @@ class Conversation:
         self._state = ConvState.THINKING
         self._voice_turn = False
         self._answer_shown = False
+        self._long_waits = 0
         return [
             *effects,
             SetStage(Stage.THINKING),
             SubmitConfirmation(token, self._session_id, True),
-            self._long_wait_timer(),
+            *self._next_long_wait(),
         ]
 
-    def _long_wait_timer(self) -> StartTimer:
-        """Never cancelled: once the turn is over, its token is old and the event is ignored."""
-        return StartTimer(TimerKind.LONG_WAIT, self._design.long_wait_ms, self._token)
+    def _next_long_wait(self) -> list[Effect]:
+        """The timer for the next of ``long_waits_ms``, counted from the start of the turn.
+
+        Never cancelled: once the turn is over, its token is old and the event is ignored."""
+        waits = (0, *self._design.long_waits_ms)
+        if self._long_waits + 1 >= len(waits):
+            return []
+        self._long_waits += 1
+        wait = waits[self._long_waits] - waits[self._long_waits - 1]
+        return [StartTimer(TimerKind.LONG_WAIT, wait, self._token)]

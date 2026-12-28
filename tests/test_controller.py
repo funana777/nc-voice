@@ -982,24 +982,25 @@ def test_phrase_that_cannot_start_falls_back_to_the_soft_sound(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_long_wait_is_announced_once_per_turn(tmp_path, confirmed):
+def test_long_waits_are_announced_at_15_30_and_60_seconds(tmp_path, confirmed):
     app = Waiting(tmp_path, make_turn_result(), make_turn_result(), confirmed=confirmed)
     if not confirmed:
         app.audio.finish_playback()
     before = len(app.played)
-    app.scheduler.advance(config.CONVERSATION.long_wait_ms - 1)
-    assert app.played[before:] == []
-    app.scheduler.advance(1)
-    assert app.played[before:] == [STILL_WORKING]
-    app.audio.finish_playback()
+    for count, wait_ms in enumerate((15_000, 15_000, 30_000)):
+        app.scheduler.advance(wait_ms - 1)
+        assert app.played[before:] == [STILL_WORKING] * count
+        app.scheduler.advance(1)
+        assert app.played[before:] == [STILL_WORKING] * (count + 1)
+        app.audio.finish_playback()
     app.scheduler.advance(300_000)
-    assert app.played[before:] == [STILL_WORKING] and not app.audio.mic_open
+    assert app.played[before:] == [STILL_WORKING] * 3 and not app.audio.mic_open
     app.answer()
     app.quiet()
-    app.speak()  # the next turn
+    app.speak()  # the next turn counts from its own start
     app.audio.finish_playback()
-    app.scheduler.advance(config.CONVERSATION.long_wait_ms)
-    assert app.played[before:] == [STILL_WORKING, Earcon.ATTENTION, GOT_IT, STILL_WORKING]
+    app.scheduler.advance(15_000)
+    assert app.played[before:] == [STILL_WORKING] * 3 + [Earcon.ATTENTION, GOT_IT, STILL_WORKING]
     app.check()
 
 
@@ -1017,7 +1018,7 @@ def test_long_wait_and_answer_at_the_same_moment(tmp_path, answer_first):
     app.audio.finish_playback()
     deliver = app.runner.begin_next()
     answer = app.temp_files()
-    app.scheduler.advance(config.CONVERSATION.long_wait_ms - 1)
+    app.scheduler.advance(config.CONVERSATION.long_waits_ms[0] - 1)
     if answer_first:
         deliver()
         app.scheduler.advance(1)
@@ -1042,7 +1043,7 @@ def test_long_wait_never_interrupts_another_sound(tmp_path):
     app.start()
     app.runner.run_all()
     app.speak()  # a very long phrase
-    app.scheduler.advance(config.CONVERSATION.long_wait_ms)
+    app.scheduler.advance(config.CONVERSATION.long_waits_ms[0])
     assert app.played == [GOT_IT, Earcon.GOODBYE, GOT_IT]
 
 

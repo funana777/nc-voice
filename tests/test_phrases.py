@@ -60,13 +60,14 @@ def spoken(phrases, phrase=Phrase.GOT_IT):
 
 def test_texts():
     assert GOT_IT == ("Okay, one moment.", "Let me check.", "I'm on it.")
-    assert config.PHRASES.texts[Phrase.STILL_WORKING] == ("Still working on it.",)
+    assert config.PHRASES.texts[Phrase.STILL_WORKING] == (
+        "Still working on it.", "This takes a bit longer.", "I'm still on it.")
 
 
 def test_phrases_are_fetched_once_and_kept_private():
     server, phrases = Server(), cache()
     phrases.start(server, *ALICE)
-    assert server.asked == TEXTS and len(files()) == 4
+    assert server.asked == TEXTS and len(files()) == len(TEXTS)
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files())
     assert stat.S_IMODE(config.phrases_dir().stat().st_mode) == 0o700
     assert stat.S_IMODE(config.phrases_dir().parent.stat().st_mode) == 0o700
@@ -89,7 +90,8 @@ def test_never_the_same_phrase_twice_in_a_row():
     said = [spoken(phrases) for _ in range(7)]
     assert set(said) == set(GOT_IT)
     assert all(a != b for a, b in zip(said, said[1:]))
-    assert [spoken(phrases, Phrase.STILL_WORKING) for _ in range(2)] == ["Still working on it."] * 2
+    assert [spoken(phrases, Phrase.STILL_WORKING) for _ in range(4)] == [
+        "Still working on it.", "This takes a bit longer.", "I'm still on it.", "Still working on it."]
 
 
 def test_only_one_phrase_left_is_not_repeated_either():
@@ -106,7 +108,7 @@ def test_old_phrases_are_spoken_again(age, fetched):
     phrases = cache(clock=lambda: time.time() + age)
     phrases.start(Server("new "), *ALICE)
     assert spoken(phrases) == ("new " if fetched else "old ") + GOT_IT[0]
-    assert len(files()) == 4
+    assert len(files()) == len(TEXTS)
 
 
 def test_old_phrase_stays_if_it_cannot_be_replaced():
@@ -119,7 +121,7 @@ def test_old_phrase_stays_if_it_cannot_be_replaced():
 
 
 @pytest.mark.parametrize("error, asked", [
-    (TaskFailedError("failed"), 4), (GenerationTimeout("slow"), 4),  # the others may work
+    (TaskFailedError("failed"), len(TEXTS)), (GenerationTimeout("slow"), len(TEXTS)),  # the others may work
     (NetworkError("offline"), 1), (ServerError("429", status=429), 1), (AuthError("401", status=401), 1),
     (RuntimeError("bug"), 1),
 ])
@@ -131,7 +133,7 @@ def test_failures_are_only_logged_and_tried_again_at_the_next_start(error, asked
     assert caplog.records and caplog.records[-1].levelname == "WARNING"
     server.errors, server.asked = {}, []
     phrases.start(server, *ALICE)
-    assert len(server.asked) == 5 - asked and len(files()) == 4
+    assert len(server.asked) == len(TEXTS) + 1 - asked and len(files()) == len(TEXTS)
 
 
 def test_unwritable_folder_is_only_logged(monkeypatch, caplog):
@@ -148,7 +150,7 @@ def test_damaged_phrase_is_fetched_again_at_the_next_start():
     server, phrases = Server(), cache()
     phrases.start(server, *ALICE)
     phrases.discard(phrases.pick(Phrase.GOT_IT))
-    assert spoken(phrases) == GOT_IT[1] and len(files()) == 3
+    assert spoken(phrases) == GOT_IT[1] and len(files()) == len(TEXTS) - 1
     server.asked = []
     phrases.start(server, *ALICE)
     assert server.asked == [GOT_IT[0]]
@@ -159,7 +161,7 @@ def test_phrase_that_is_perhaps_good_is_used_until_the_next_start():
     phrases.start(server, *ALICE)
     for _ in range(4):  # for example, no sound output for a while
         phrases.discard(phrases.pick(Phrase.GOT_IT), keep=True)
-    assert len(files()) == 4 and spoken(phrases) == "old " + GOT_IT[1]
+    assert len(files()) == len(TEXTS) and spoken(phrases) == "old " + GOT_IT[1]
     server.voice, server.asked = "new ", []
     phrases.start(server, *ALICE)
     assert server.asked == list(GOT_IT) and spoken(phrases).startswith("new ")
@@ -177,7 +179,7 @@ def test_stop_keeps_the_files():
     phrases = cache()
     phrases.start(Server(), *ALICE)
     phrases.stop()
-    assert len(files()) == 4 and phrases.pick(Phrase.GOT_IT) is None
+    assert len(files()) == len(TEXTS) and phrases.pick(Phrase.GOT_IT) is None
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -226,7 +228,7 @@ def test_another_account_never_hears_or_keeps_the_old_phrases():
     assert phrases.pick(Phrase.GOT_IT) is None  # not there yet
     runner.run_all()
     assert spoken(phrases).startswith("bob ")
-    assert len(files()) == 4  # the old ones are gone
+    assert len(files()) == len(TEXTS)  # the old ones are gone
 
 
 def test_account_switch_while_fetching():
@@ -244,4 +246,4 @@ def test_leftovers_of_a_crash_and_of_older_versions_are_deleted():
     for name in (".abc.x1.tmp", "0" * 64):
         (config.phrases_dir() / name).write_bytes(b"x")
     cache().start(Server(), *ALICE)
-    assert len(files()) == 4 and all(os.path.getsize(path) > 1 for path in files())
+    assert len(files()) == len(TEXTS) and all(os.path.getsize(path) > 1 for path in files())

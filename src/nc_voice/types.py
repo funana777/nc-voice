@@ -248,7 +248,7 @@ class EarconDesign:
 class ConversationDesign:
     confirm_timeout_ms: int  # CONFIRMING without a choice -> end conversation
     session_title_format: str | None  # strftime format; None = let the server title it
-    long_wait_ms: int  # a turn that is still THINKING after this gets Phrase.STILL_WORKING
+    long_waits_ms: tuple[int, ...]  # rising: a turn that is still THINKING then gets Phrase.STILL_WORKING
 
 
 @dataclass(frozen=True)

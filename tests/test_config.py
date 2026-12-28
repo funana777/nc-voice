@@ -22,7 +22,7 @@ def test_values_of_the_architecture():
     assert config.VOICE == t.VoiceDesign(50, -38.0, -45.0, 12.0, 300, -35.0, 200, 1200, 30_000, 8_000,
                                          6.0, 3_000, 6.0, 16_000, 24_000)
     assert config.RECORDING_FORMAT is t.AudioFormat.WAV
-    assert config.CONVERSATION == t.ConversationDesign(60_000, "NC Voice %Y-%m-%d %H:%M", 8_000)
+    assert config.CONVERSATION == t.ConversationDesign(60_000, "NC Voice %Y-%m-%d %H:%M", (15_000, 30_000, 60_000))
     assert config.NETWORK == t.NetworkDesign(
         "NC Voice (Linux)", 10.0, 30.0, 120.0, 1.0, 600.0, 2.0, 1200.0, 10.0, 3, 3, 2, 2, 0.5,
         (502, 503, 504), ("GET", "HEAD", "PROPFIND", "DELETE", "OPTIONS", "SEARCH"), 5.0, 600.0, 120.0, 30.0, 5.0)

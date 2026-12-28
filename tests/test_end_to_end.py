@@ -160,18 +160,21 @@ def pump(condition, *checks, timeout: float = 10.0) -> bool:
         time.sleep(0.001)
 
 
+PHRASE_COUNT = sum(map(len, config.PHRASES.texts.values()))
+
+
 class World(RecordingObserver):
     """A logged-in app without its window."""
 
     def __init__(self, nc: FakeNextcloud, mics: Microphones, *, network=NETWORK, confirm_timeout_ms=20_000,
-                 long_wait_ms=config.CONVERSATION.long_wait_ms):
+                 long_waits_ms=config.CONVERSATION.long_waits_ms):
         super().__init__()
         self.nc, self.mics, self.audio = nc, mics, Audio()
         self.worker, self.scheduler, self.ledger = Worker(), GLibScheduler(), Ledger()
         self.now = time.time()
         self.cleanup = CleanupService(self.ledger, self.worker, self.scheduler, clock=lambda: self.now)
         design = dataclasses.replace(config.CONVERSATION, confirm_timeout_ms=confirm_timeout_ms,
-                                     long_wait_ms=long_wait_ms)
+                                     long_waits_ms=long_waits_ms)
         self.phrases = PhraseCache(self.worker)
         self.controller = Controller(audio=self.audio, runner=self.worker, scheduler=self.scheduler,
                                      ledger=self.ledger, machine=Conversation(design), network=network,
@@ -183,7 +186,7 @@ class World(RecordingObserver):
     def fetch_phrases(self) -> None:
         """As the app does after a login."""
         self.phrases.start(self.client, self.nc.url, self.nc.user_id)
-        self.until(lambda: len(self.phrase_files()) == 4, "the phrases")
+        self.until(lambda: len(self.phrase_files()) == PHRASE_COUNT, "the phrases")
 
     @staticmethod
     def phrase_files() -> list[Path]:
@@ -265,11 +268,11 @@ def mics(monkeypatch):
 def make_world(mics):
     opened = []
 
-    def make(*, network=NETWORK, confirm_timeout_ms=20_000, long_wait_ms=config.CONVERSATION.long_wait_ms,
+    def make(*, network=NETWORK, confirm_timeout_ms=20_000, long_waits_ms=config.CONVERSATION.long_waits_ms,
              **server) -> World:
         nc = FakeNextcloud(**server)
         nc.__enter__()
-        world = World(nc, mics, network=network, confirm_timeout_ms=confirm_timeout_ms, long_wait_ms=long_wait_ms)
+        world = World(nc, mics, network=network, confirm_timeout_ms=confirm_timeout_ms, long_waits_ms=long_waits_ms)
         opened.append(world)
         return world
 
@@ -348,7 +351,8 @@ def test_phrases_in_a_whole_conversation(make_world):
     world.fetch_phrases()
     requested = [json.loads(r.body) for r in nc.sent("POST", "/taskprocessing/schedule")]
     assert [r["input"]["input"] for r in requested] == [
-        "Okay, one moment.", "Let me check.", "I'm on it.", "Still working on it."]
+        "Okay, one moment.", "Let me check.", "I'm on it.",
+        "Still working on it.", "This takes a bit longer.", "I'm still on it."]
     assert not any(r["includeWatermark"] for r in requested)
     nc.speech_status = "STATUS_FAILED"  # the second answer stays without sound
     phrases = set(world.phrase_files())
@@ -372,10 +376,10 @@ def test_phrases_in_a_whole_conversation(make_world):
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_a_long_wait_is_announced_once(make_world, confirmed):
+def test_long_waits_are_announced(make_world, confirmed):
     slow = turn("Finally.")
     world = make_world(turn_script=[turn(pending_actions=[CALENDAR]), slow] if confirmed else [slow],
-                       long_wait_ms=400)
+                       long_waits_ms=(400, 900))
     world.nc.speech = (tone(150), "audio/wav")
     world.fetch_phrases()
     if confirmed:
@@ -390,11 +394,11 @@ def test_a_long_wait_is_announced_once(make_world, confirmed):
     else:
         world.start()
         world.say_something()
-    world.wait(1500)
+    world.wait(2000)
     assert world.controller.state is ConvState.THINKING
-    said = [world.phrases.pick(Phrase.STILL_WORKING)]
-    assert world.audio.files[before:][-1:] == said
-    assert len(world.audio.files) - before == (1 if confirmed else 2)
+    said = [world.phrases.pick(Phrase.STILL_WORKING) for _ in range(3)][1:]  # the order starts again
+    assert world.audio.files[before:][-2:] == said
+    assert len(world.audio.files) - before == (2 if confirmed else 3)
     world.nc.polls_before_done = 0
     world.listening()
     assert world.args_of("assistant_text")[-1] == ("Finally.",)
@@ -438,7 +442,7 @@ def test_a_damaged_phrase_becomes_the_soft_sound(make_world):
     world.until(lambda: world.args_of("assistant_text"), "the answer")
     world.listening()
     assert world.audio.playbacks == [PlaybackResult.ERROR, PlaybackResult.EOS]
-    assert len(world.phrase_files()) == 3
+    assert len(world.phrase_files()) == PHRASE_COUNT - 1
     world.nc.speech = (tone(100), "audio/wav")
     world.fetch_phrases()  # the next start
 
@@ -778,7 +782,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
 
         try:
             assert pump(lambda: wake_word.status is WakeWordStatus.LISTENING, check)
-            assert pump(lambda: len(World.phrase_files()) == 4, check)
+            assert pump(lambda: len(World.phrase_files()) == PHRASE_COUNT, check)
             sent_before = [r for r in nc.requests if "/chat/" in r.path or "input-file" in r.path]
             assert sent_before == [] and not window.get_visible()
             assert pump(lambda: controller.active, check), "the phrase was not heard"

@@ -249,7 +249,9 @@ class NCVoiceApp(Adw.Application):
         if icons is None or not icons.is_dir():
             return None
         Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(str(icons))
-        return str(icons)
+        # The top bar finds icons only directly in the folder it gets: ours is no complete
+        # icon theme (no index.theme).
+        return str(icons / "hicolor/symbolic/apps")
 
     def _add_actions(self) -> None:
         for name, callback in (

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -291,6 +292,9 @@ def test_missing_server_part_is_named_and_the_microphone_stays_off(make_app):
 
 
 # ---- phrases ---------------------------------------------------------------
+PHRASE_COUNT = sum(map(len, config.PHRASES.texts.values()))
+
+
 def phrase_files() -> list:
     folder = config.phrases_dir()
     return sorted(folder.iterdir()) if folder.exists() else []
@@ -298,11 +302,11 @@ def phrase_files() -> list:
 
 def test_phrases_are_fetched_at_start_and_played(make_app):
     parts = make_app(speech=b"phrase")
-    assert parts.client.count("make_speech") == len(phrase_files()) == 4
+    assert parts.client.count("make_speech") == len(phrase_files()) == PHRASE_COUNT
     parts.app._toggle(StartSource.HOTKEY)
     parts.audio.finish_recording()
     assert parts.audio.playing_path in phrase_files() and parts.audio.earcons == []
-    assert parts.client.count("make_speech") == 4  # not asked again
+    assert parts.client.count("make_speech") == PHRASE_COUNT  # not asked again
     parts.audio.finish_playback()
     finish_sounds(parts)
     assert parts.audio.mic_open
@@ -315,9 +319,9 @@ def test_phrases_are_fetched_after_a_login_and_deleted_at_logout(make_app):
     assert parts.client.count("make_speech") == 0
     parts.app._logged_in(Credentials(SERVER, "alice@example.com", "new", "alice"))
     old = phrase_files()
-    assert len(old) == 4
+    assert len(old) == PHRASE_COUNT
     parts.app._logged_in(Credentials(SERVER, "bob@example.com", "new", "bob"))  # without a logout
-    assert len(phrase_files()) == 4 and set(old).isdisjoint(phrase_files())
+    assert len(phrase_files()) == PHRASE_COUNT and set(old).isdisjoint(phrase_files())
     parts.app._logout()
     assert phrase_files() == [] and parts.window.page == "login"
 
@@ -325,7 +329,7 @@ def test_phrases_are_fetched_after_a_login_and_deleted_at_logout(make_app):
 def test_quitting_keeps_the_phrases(make_app):
     parts = make_app(speech=b"phrase")
     parts.app._quit()
-    assert len(phrase_files()) == 4
+    assert len(phrase_files()) == PHRASE_COUNT
 
 
 def test_slow_phrases_block_neither_a_conversation_nor_logout_and_quit(make_app, monkeypatch):
@@ -386,7 +390,7 @@ def test_waiting_phrase_jobs_never_delay_the_logout(make_app, monkeypatch):
 
 def test_failed_phrases_are_not_shown(make_app):
     parts = make_app()
-    assert parts.client.count("make_speech") == 4 and phrase_files() == []
+    assert parts.client.count("make_speech") == PHRASE_COUNT and phrase_files() == []
     assert parts.window.page == "conversation" and not parts.window._banner.get_revealed()
 
 
@@ -407,13 +411,13 @@ def test_switch_for_the_phrases(make_app):
     row.set_active(False)
     assert not parts.store.load().say_phrases and phrase_files() == []
     parts.app._preferences.refresh()
-    assert not row.get_active() and parts.client.count("make_speech") == 4
+    assert not row.get_active() and parts.client.count("make_speech") == PHRASE_COUNT
     row.set_active(True)
-    assert parts.store.load().say_phrases and len(phrase_files()) == 4
+    assert parts.store.load().say_phrases and len(phrase_files()) == PHRASE_COUNT
     parts.app._logout()
     row.set_active(False)  # without an account the switch is only saved
     row.set_active(True)
-    assert parts.client.count("make_speech") == 8 and phrase_files() == []
+    assert parts.client.count("make_speech") == 2 * PHRASE_COUNT and phrase_files() == []
 
 
 @pytest.mark.parametrize("stop", ["escape", "close", "lock"])
@@ -919,6 +923,12 @@ def test_unexpected_shortcut_error_is_shown(make_app, monkeypatch):
 
 
 # ---- small pure parts ------------------------------------------------------
+def test_top_bar_finds_every_icon_directly_in_its_folder(make_app):
+    # In a sub-folder, the top bar shows three dots instead of the icon.
+    folder = Path(make_app().app._add_icons())
+    assert [name for name, _status, _tip in config.TRAY.values() if not (folder / f"{name}.svg").is_file()] == []
+
+
 def test_tray_state_shows_the_microphone_first():
     from nc_voice.app import tray_state
 

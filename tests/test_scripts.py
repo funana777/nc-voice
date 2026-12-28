@@ -569,7 +569,7 @@ def test_readme_status_matches_the_tests() -> None:
     text = (ROOT / "README.md").read_text()
     status = text[text.index("**Status:"):text.index("## What you need")]
     assert "only been tested with a fake server" not in status
-    assert "real test server" in status and "real microphone" in status
+    assert "real production server" in status and "real microphone" in status
 
 
 def test_readme_says_what_the_idle_screen_does() -> None:

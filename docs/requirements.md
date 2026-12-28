@@ -22,8 +22,9 @@ the optional wake word (see Decisions). The app always shows when it is listenin
 
 - **Speed.** A short wait is fine: people run this on their own server, even
   air-gapped. The app says a short phrase the moment you stop talking, for
-  example "Let me check.", so silence never feels like an error. After about
-  8 seconds it says "Still working on it.", once per turn. The phrases are in
+  example "Let me check.", so silence never feels like an error. If the answer
+  takes long, it speaks again after 15, 30 and 60 seconds, for example
+  "Still working on it." The phrases are in
   the voice of your own server, which speaks them once, beforehand; they are
   English in this version. A switch in Settings replaces them with a soft sound,
   which also plays when no phrase is there yet. The window shows the current

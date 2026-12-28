@@ -262,10 +262,10 @@ EARCON_SETTLE_MS = 250   # an earcon counts as playing for its length plus this 
 
 CONVERSATION = ConversationDesign(confirm_timeout_ms=60_000,
                                   session_title_format="NC Voice %Y-%m-%d %H:%M",
-                                  long_wait_ms=8_000)
+                                  long_waits_ms=(15_000, 30_000, 60_000))
 # F14: spoken by the user's own server beforehand. English only in this version.
 PHRASES = PhraseDesign(texts={Phrase.GOT_IT: ("Okay, one moment.", "Let me check.", "I'm on it."),
-                              Phrase.STILL_WORKING: ("Still working on it.",)},
+                              Phrase.STILL_WORKING: ("Still working on it.", "This takes a bit longer.", "I'm still on it.")},
                        max_play_ms=5_000, max_age_s=30 * 24 * 3600)
 
 NETWORK = NetworkDesign(user_agent="NC Voice (Linux)", connect_timeout_s=10.0, read_timeout_s=30.0,
@@ -1143,8 +1143,9 @@ def main(argv: list[str] | None = None) -> int
   - Create the Worker, GLibScheduler, SettingsStore, Keyring, AccountManager, Ledger,
     CleanupService, GstAudioBackend, Conversation and Controller, the window,
     and the TrayIcon on `self.get_dbus_connection()` with
-    `icon_theme_path = config.data_dir()/icons` if present.
-  - Add the same icon dir with `Gtk.IconTheme.get_for_display(...).add_search_path`.
+    `icon_theme_path = config.data_dir()/icons/hicolor/symbolic/apps` if present. Not `icons`:
+    the top bar searches only there, and without an `index.theme` it finds no icons in sub-folders.
+  - Add `config.data_dir()/icons` with `Gtk.IconTheme.get_for_display(...).add_search_path`.
   - Create the WakeWordService (`on_detected = lambda: controller.handle(Start(StartSource.WAKE_WORD))`).
   - Register the actions `app.toggle`, `app.show`, `app.preferences`, `app.quit`,
     `win.stop`, `win.confirm` and the accelerators.
@@ -1220,8 +1221,8 @@ are ignored in every state; so are events not listed for a state.
 | PREPARING | `PrepareFailed(tok, e)` | — | FAIL(e) (missing parts: e.kind MISSING_PARTS, the message names the parts; nothing starts) | IDLE |
 | PREPARING | `Stop` / `Toggle` | — | tok+; `CancelNetwork()`, END(USER_STOP) | IDLE |
 | LISTENING | `SpeechStarted(tok)` | — | `SetStage(LISTENING, speech_detected=True)` | LISTENING |
-| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)`, `StartTimer(LONG_WAIT, design.long_wait_ms, tok)` | THINKING |
-| THINKING | `TimerFired(LONG_WAIT, tok)` | — | `SayPhrase(STILL_WORKING)`. The timer is never cancelled by the machine: after the turn its token is stale | THINKING |
+| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)`, `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` | THINKING |
+| THINKING | `TimerFired(LONG_WAIT, tok)` | — | `SayPhrase(STILL_WORKING)`, and the timer for the next of `design.long_waits_ms`, if any. The timer is never cancelled by the machine: after the turn its token is stale | THINKING |
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, None)` | — | same as the ERROR row (a contract violation must not leave the machine in LISTENING with the mic closed) | IDLE |
 | LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | — | tok+; END(NO_SPEECH): no speech at all ends the conversation with the goodbye earcon (first turn or later) | IDLE |
 | LISTENING | `RecordingFinished(tok, ERROR, _)` | — | tok+; FAIL(AppError(MIC_UNAVAILABLE, ERROR_MESSAGES[MIC_UNAVAILABLE])) | IDLE |
@@ -1242,7 +1243,7 @@ are ignored in every state; so are events not listed for a state.
 | SPEAKING | `PlaybackFinished(tok, STOPPED)` | — | same as EOS (`StopPlayback` always comes with tok+, so a current-token STOPPED is unexpected; never stay in SPEAKING with nothing playing) | see EOS rows |
 | SPEAKING | `Stop` / `Toggle` | — | tok+; END(USER_STOP), which starts with `StopPlayback()` | IDLE |
 | **C** (enter CONFIRMING) | — | — | tok+; `SetStage(CONFIRMING)`, `ShowConfirmation(confirmation_prompt(actions), actions)`, `PlayEarcon(ATTENTION)`, `StartTimer(CONFIRM_TIMEOUT, design.confirm_timeout_ms, tok)` | CONFIRMING |
-| CONFIRMING | `ConfirmChoice(True)` | — | `CancelTimer(CONFIRM_TIMEOUT)`, `HideConfirmation()`; tok+; `SetStage(THINKING)`, `SubmitConfirmation(tok, sid, True)`, `StartTimer(LONG_WAIT, design.long_wait_ms, tok)` (remember: confirmation turn) | THINKING |
+| CONFIRMING | `ConfirmChoice(True)` | — | `CancelTimer(CONFIRM_TIMEOUT)`, `HideConfirmation()`; tok+; `SetStage(THINKING)`, `SubmitConfirmation(tok, sid, True)`, `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` (remember: confirmation turn) | THINKING |
 | CONFIRMING | `ConfirmChoice(False)` | — | `CancelTimer`, `HideConfirmation()`; tok+; END(CONFIRM_CANCELLED). No request is sent (D6) | IDLE |
 | CONFIRMING | `Stop(ESCAPE)` / `Stop(*)` / `Toggle` | — | same as `ConfirmChoice(False)` but END(USER_STOP) | IDLE |
 | CONFIRMING | `TimerFired(CONFIRM_TIMEOUT, tok)` | — | `HideConfirmation()`; tok+; END(CONFIRM_TIMEOUT) | IDLE |
@@ -1308,7 +1309,7 @@ shows the text at once and stays in **Thinking** for this time, at most about 30
 
 | Moment | Window |
 |---|---|
-| Recording ends | A phrase, or the `GOT_IT` earcon; stage **Thinking** (no "taking longer" message in the window; after 8 s a spoken one, F14) |
+| Recording ends | A phrase, or the `GOT_IT` earcon; stage **Thinking** (no "taking longer" message in the window; after 15, 30 and 60 s a spoken one, F14) |
 | Answer text received | The user's bubble with the transcript (or "(voice message)" if unavailable), then the assistant bubble with `M.content`. Both appear together, because the transcript is only written when the task finishes (`ChattyLLMTaskListener.php:208-214`). |
 | Audio available | stage **Speaking** while it plays |
 | Pending actions | stage **Confirm**: the prompt "The Assistant wants to: <names>. Confirm?", the action names, Confirm / Cancel, and the `ATTENTION` earcon |
@@ -1553,16 +1554,16 @@ Notes for parallel work:
   `create_public_sharing_link` is "Create public sharing link". Other names stay as they are.
 - **F14 (phrases):** the answer takes 9 to 15 s, so the app speaks at once. When the user stops talking, it plays
   a short phrase from this computer instead of `Earcon.GOT_IT`, never the same one twice in a row.
-  Without a phrase the earcon plays as before. A turn that is still THINKING after
-  `CONVERSATION.long_wait_ms`, also after a confirmation and also when its text is already
-  shown, gets "Still working on it." once. Without that phrase, nothing plays.
+  Without a phrase the earcon plays as before. A turn that is still THINKING at one of
+  `CONVERSATION.long_waits_ms` (15, 30 and 60 s after its start), also after a confirmation and also when its text is already
+  shown, gets the next of "Still working on it.", "This takes a bit longer." and "I'm still on it." Without that phrase, nothing plays.
 - **F15 (one sound at a time):** the text of an answer never waits. Its speech and every earcon
   start only after the phrase has ended. F9 applies to phrases too, for the microphone of the wake
   word as well. Every stop silences a phrase at once, also one that outlasts a conversation that ended with an
   error. A phrase that has not ended after `PHRASES.max_play_ms` is stopped, so a player that
   never reports its end cannot hang the conversation.
 - **F16 (phrase files):** the user's own server speaks the phrases beforehand (`make_speech`,
-  no watermark), after login and at app start, one request after the other and at most four per
+  no watermark), after login and at app start, one request after the other and at most six per
   start. The files are in `phrases_dir()`, named by a hash of server, user id and text. Failures are only logged and
   tried again at the next start. A phrase older than `PHRASES.max_age_s` is fetched again, so a
   changed voice is picked up; the old one plays until then. A file that cannot be
