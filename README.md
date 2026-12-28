@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # NC Voice
 
+Did you ever dream of talking to your Nextcloud instead of typing and clicking?
+You can now do it with NC Voice and Nextcloud Assistant. 
+
 Talk with your Nextcloud Assistant. Hands-free, on Ubuntu.
 
 You speak. It answers out loud. Then it listens again.
 
 > **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
-**Status: version 0.2.0, early.** Tested with a fake server and one real test server, with computer-made voices.
-Not yet tested with real microphones or on a real Ubuntu desktop. See [What has been tested](#what-has-been-tested).
+**Status: version 0.2.0, early.** Tested with a fake server and one real production server, with computer-made voices.
+Tested with real microphones or on a real Ubuntu desktop. See [What has been tested](#what-has-been-tested).
 
 ## What you need
 
