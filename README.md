@@ -277,6 +277,7 @@ It lists what it kept, for example your settings and the speech model.
 | It never notices that you stopped | Move away from the noise, or use a headset. |
 | You hear a soft sound, never a phrase | Is **Say a short phrase while you wait** on in the settings? Then quit NC Voice, start it again and wait a minute. |
 | Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
+| The voice reads your language like English | The voice comes from your server. Ask your admin for a text to speech that speaks your language. |
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
 | "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. If the screen has turned off by itself, wake it up first. To keep it on longer: Ubuntu Settings > Power > **Screen Blank**. |
@@ -330,6 +331,8 @@ Then go on with step 4 of [Install](#install).
 - The wake word "Hey Nextcloud"
 - The short phrases while you wait
 - The keyboard shortcut
+- One question in German: the answer came in German, but the voice of that server read it like English.
+  See [Something does not work](#something-does-not-work).
 - Real actions, for example writing a message into a Talk channel.
   You confirm an action with a click or **Enter**, not by voice.
 
@@ -350,7 +353,7 @@ Then go on with step 4 of [Install](#install).
 **Not tested yet:**
 
 - Noisy rooms, and many different voices, accents and microphones
-- German and other languages, with a human voice
+- A server voice that speaks German, and other languages than English and German
 - The top bar icon and the lock screen on a real Ubuntu desktop
 - Nextcloud 36
 - A real screen reader
