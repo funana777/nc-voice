@@ -7,14 +7,10 @@
 # NC Voice
 
 Did you ever dream of talking to your Nextcloud instead of typing and clicking?
+
 You can now do it with NC Voice and Nextcloud Assistant. 
 
-Talk with your Nextcloud Assistant. Hands-free, on Ubuntu.
-
 You speak. It answers out loud. Then it listens again.
-
-> **This is a personal project. It is not an official Nextcloud product.**
-> NC Voice is not affiliated with or endorsed by Nextcloud GmbH.
 
 <p>
 <picture>
@@ -31,12 +27,18 @@ You speak. It answers out loud. Then it listens again.
 </picture>
 </p>
 
-Example data. The conversation is made up.
+> **This is a personal experimental project. It is not an official Nextcloud product.**
+> 
+> _NC Voice is not affiliated with or endorsed by Nextcloud GmbH._
 
-**Status: version 0.3.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
-So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
+**Status: version 0.3.0, early.** 
 
-**Made with AI.** An AI assistant wrote almost all of the code and the texts. See [How AI was used](#how-ai-was-used).
+It works on a real Ubuntu desktop, with a real microphone and a real production server.
+So far (at initial release), one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
+
+**Made with AI.** 
+
+An AI assistant wrote almost all of the code and the texts. See [How AI was used](#how-ai-was-used).
 
 ## What you need
 
@@ -415,7 +417,7 @@ So on another computer or server, you can still find problems that we did not se
 
 ## How AI was used
 
-- **Writing:** almost all of the code, the tests, the texts and the hero image were made with Claude Code, an AI coding tool.
+- **Writing:** almost all of the code, the tests, the texts and the hero image were made with Claude Code.
   A person decides what the app does, and tries it on a real computer.
 - **Checking:** automatic tests, and the tests by a person listed in [What has been tested](#what-has-been-tested).
   No independent expert has reviewed the code or its security.
