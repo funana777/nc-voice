@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nc-voice"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hands-free voice conversations with Nextcloud Assistant on Linux (personal project, not affiliated with Nextcloud GmbH)"
 readme = "README.md"
 requires-python = ">=3.12"
