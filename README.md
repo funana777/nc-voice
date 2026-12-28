@@ -11,6 +11,23 @@ You speak. It answers out loud. Then it listens again.
 > **This is a personal project. It is not an official Nextcloud product.**
 > NC Voice is not affiliated with or endorsed by Nextcloud GmbH.
 
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/listening-dark.png">
+  <img src="docs/images/listening-light.png" width="260" alt="NC Voice is listening: a red microphone and the words Speak now.">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/answer-dark.png">
+  <img src="docs/images/answer-light.png" width="260" alt="NC Voice is speaking. The question: What is on my calendar tomorrow? The answer: You have two meetings tomorrow.">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/confirm-dark.png">
+  <img src="docs/images/confirm-light.png" width="260" alt="The Assistant wants to add the event Lunch with Bob. Below are the buttons Cancel and Confirm.">
+</picture>
+</p>
+
+Example data. The conversation is made up.
+
 **Status: version 0.3.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
 So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
 
@@ -140,6 +157,13 @@ Is the shortcut already in use? The settings say by what. Set up **Ctrl+Super+Sp
 
 Tip: switch on **Start at login** in the settings. Then the shortcut works right away.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
+  <img src="docs/images/settings-light.png" width="260" alt="The settings with example data: the account, the shortcut Alt+Super+Space for a conversation and Alt+Super+M for mute.">
+</picture>
+
+Example data. Here, both shortcuts are already set up.
+
 ## Mute the microphone
 
 Mute is for NC Voice only. Your calls and other apps still hear you.
@@ -150,6 +174,8 @@ Mute is for NC Voice only. Your calls and other apps still hear you.
 - **From anywhere:** set up the shortcut once: Settings > **Mute Shortcut** > **Alt+Super+M** > **Set Up**.
 
 You should see: a crossed-out microphone in the top bar, as long as NC Voice is muted.
+
+<img src="docs/images/menu-muted.png" width="420" alt="The top bar with a crossed-out microphone. The open menu shows Unmute microphone.">
 
 Good to know:
 
