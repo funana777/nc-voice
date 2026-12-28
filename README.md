@@ -1,4 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="NC Voice. Talk with your Nextcloud Assistant. Hands-free, on Ubuntu. A sound wave of the words Hey Nextcloud.">
+</picture>
+
 # NC Voice
 
 Did you ever dream of talking to your Nextcloud instead of typing and clicking?
