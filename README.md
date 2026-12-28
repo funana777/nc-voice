@@ -334,7 +334,6 @@ Then go on with step 4 of [Install](#install).
 
 **Not tested yet:**
 
-- The short phrases with a real server
 - Real microphones, speakers and noisy rooms
 - Human voices and accents, in conversations and for "Hey Nextcloud"
 - The shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
