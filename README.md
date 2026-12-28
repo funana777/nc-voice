@@ -10,8 +10,8 @@ You speak. It answers out loud. Then it listens again.
 
 > **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
-**Status: version 0.2.0, early.** Tested with a fake server and one real production server, with computer-made voices.
-Tested with real microphones or on a real Ubuntu desktop. See [What has been tested](#what-has-been-tested).
+**Status: version 0.2.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
+So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
 
 ## What you need
 
@@ -321,33 +321,42 @@ Then go on with step 4 of [Install](#install).
 
 ## What has been tested
 
-**Tested automatically, on a computer without a real microphone or desktop:**
+**Tested by a person, with version 0.1.0, on a real Ubuntu desktop and a real production server:**
 
-- Whole conversations, against a **fake Nextcloud server** that we wrote ourselves
+- Whole conversations with a real microphone and a human voice
+- The wake word "Hey Nextcloud"
+- Real actions, for example writing a message into a Talk channel.
+  You confirm an action with a click or **Enter**, not by voice.
+
+**Tested on a Nextcloud 35.0.4 test server, with computer-made voices:**
+
+- Whole conversations with speech, chat and Context Agent, also with a confirmed action
+- The short phrases while you wait
+- The wake word
+- Recordings are deleted from the server after 48 hours (with a clock that we moved forward)
+
+**Tested automatically, against a fake Nextcloud server that we wrote ourselves:**
+
+- Whole conversations, also with errors and interruptions
 - The microphone is on only while it should be
-- Recordings are deleted after 48 hours (with a clock that we moved forward)
 - Recording and pause detection, with computer-made sound
-- The wake word, with a computer-made voice
 - The install scripts, in a temporary home folder
-
-**Tested on a real Nextcloud 35.0.4 test server:**
-
-- Whole conversations with speech, chat and Context Agent, also with a confirmed action.
-  The voices were **computer-made**.
 
 **Not tested yet:**
 
-- Real microphones, speakers and noisy rooms
-- Human voices and accents, in conversations and for "Hey Nextcloud"
-- The shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
+- The short phrases with real speakers and a real microphone
+- Noisy rooms, and many different voices, accents and microphones
+- German and other languages, with a human voice
+- The keyboard shortcut, the top bar icon and the lock screen on a real Ubuntu desktop
+- Nextcloud 36
 - A real screen reader
 
-So the first real use can show problems that the tests did not.
+So on another computer or server, you can still find problems that we did not see.
 
 ## Not in version 1
 
 - Interrupting the Assistant by speaking
-- Confirming an action by voice
+- Confirming an action by voice (use a click or **Enter**)
 - Other wake words, or other languages for the wake word
 - The short phrases in other languages than English
 - Turning your speech into text on your computer (your server does that)
