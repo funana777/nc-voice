@@ -212,7 +212,10 @@ git -C ~/nc-voice pull
 ~/nc-voice/scripts/install.sh
 ```
 
-You should see: `NC Voice is installed.` Then quit NC Voice and start it again.
+You should see: `NC Voice is installed.`
+
+**3. Quit NC Voice:** top bar icon > **Quit**. Then start it again.
+Closing the window is not enough. The old version would keep running.
 
 ## Uninstall
 
@@ -338,6 +341,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 - The wake word "Hey Nextcloud"
 - The short phrases while you wait
 - The keyboard shortcut
+- The top bar icon. It changes while the microphone is on.
 - Locking the screen ends the conversation
 - One question in German: the answer came in German, but the voice of that server read it like English.
   See [Something does not work](#something-does-not-work).
@@ -363,7 +367,6 @@ Did you use this script before? Then everything keeps working. You do not need t
 
 - Noisy rooms, and many different voices, accents and microphones
 - A server voice that speaks German, and other languages than English and German
-- The top bar icon on a real Ubuntu desktop, after its fix
 - Nextcloud 36
 - A real screen reader
 - "Hey Nextcloud" on a computer with an ARM processor
