@@ -14,8 +14,9 @@ dataclasses, enums, events, effects, exceptions and interfaces),
 (sys.path, isolated XDG dirs, skip markers). **Code against `types.py` exactly.**
 If a type is missing or wrong, ask the architect. Do not add a parallel definition.
 
-Citations: `file:line` with no repo prefix refers to `/home/user/assistant`. "server
-master" means nextcloud/server at `44203b7`. **UNVERIFIED** marks anything not
+Citations: `file:line` with no repo prefix refers to
+https://github.com/nextcloud/assistant at commit `d41f5eb`. "server
+master" means https://github.com/nextcloud/server at `44203b7`. **UNVERIFIED** marks anything not
 checked against code or by experiment.
 
 ---
@@ -27,7 +28,7 @@ checked against code or by experiment.
 | D1 | Upload format | Audio research recommends Ogg/Opus at 24 kbps. The contract (§9) recommends WAV. | **WAV, S16LE, 16 kHz, mono** (`config.RECORDING_FORMAT = AudioFormat.WAV`). Ogg/Opus and WebM/Opus stay available as a one-line config switch. | The web UI uploads WAV (`src/components/fields/AudioRecorderWrapper.vue:147`, `src/components/ChattyLLM/InputArea.vue:319`). Whether STT providers accept Opus is UNVERIFIED. Size does not matter here: the 30 s maximum utterance is 0.96 MB of WAV. |
 | D2 | Deleting spoken answers | Requirements: "Voice messages and spoken answers ... the app deletes its own files" after 48 h. Contract §8.2 and the account research: answer audio is a task output file in app data, which no client can reach. | **v1 deletes only its own uploads (recordings) after 48 h.** Answer audio is kept in memory or in a temp file and deleted locally right after playback. On the server, answer audio is removed by core task cleanup (about 6 months = `60*60*24*31*6` s on server master, `Manager.php:128`, `RemoveOldTasksBackgroundJob.php:32,41`). **Never** call `DELETE /ocs/v2.php/taskprocessing/task/{id}`: it deletes only the task row and orphans the file (server master `Manager.php:1210-1213`, `:2091-2113`). The README must say this plainly. | No server changes in v1. **Requirements text needs a product decision**; see section 12. |
 | D3 | Detecting the Context Agent | Contract §11.3: it is UNVERIFIED whether `GET /ocs/v2.php/taskprocessing/tasktypes` lists internal task types. | **Resolved: it does.** `taskTypes()` returns `getTaskTypesInternal()` (server master `core/Controller/TaskProcessingApiController.php:142-148`), which maps `Manager::getAvailableTaskTypes()` with no filter (`:66-133`). `getAvailableTaskTypes` includes every type that has a provider and only *marks* internal ones with `isInternal` (server master `lib/private/TaskProcessing/Manager.php:959-1023`, `'isInternal' => ... instanceof IInternalTaskType` at `:1008`). So the parts check uses that endpoint. Note: the server caches the list for 60 s (`:1021`). | Read on server master. Nextcloud 35/36 release branches were not checked (UNVERIFIED), but this is the same code path. |
-| D4 | Default hotkey | Requirements give Super+Space as an example. Desktop research: Super+Space is GNOME's input-source switcher (`org.gnome.desktop.wm.keybindings switch-input-source`). | **Super+Alt+Space** (`<Super><Alt>space`); the alternative offered is Ctrl+Super+Space. | Tested free in GNOME 46, mutter, Ubuntu Dock and Tiling Assistant (desktop research `test_hotkey.py`). |
+| D4 | Default hotkey | The first requirements gave Super+Space as an example. Desktop research: Super+Space is GNOME's input-source switcher (`org.gnome.desktop.wm.keybindings switch-input-source`). | **Super+Alt+Space** (`<Super><Alt>space`); the alternative offered is Ctrl+Super+Space. | Tested free in GNOME 46, mutter, Ubuntu Dock and Tiling Assistant (desktop research `test_hotkey.py`). |
 | D5 | Global hotkey mechanism | — | GNOME custom keybinding running `<absolute launcher> --toggle`, installed only on consent from Preferences. Single-instance `Adw.Application` with `HANDLES_COMMAND_LINE`. No XDG GlobalShortcuts portal. | xdg-desktop-portal-gnome 46 does not implement GlobalShortcuts (desktop research §1a). |
 | D6 | Agency confirmation | Contract §5.2: a spoken "yes" cannot confirm (a new voice message rejects the pending actions). | **Confirm / Cancel buttons** (Enter / Esc). Confirm sends `new_message` with empty content, then `generate?agencyConfirm=1`. **Cancel and Esc end the conversation without any request.** The session is abandoned, and pending actions run only when `generate` is called with `agencyConfirm != 0` on that session (`lib/Service/ChatService.php:772-806`). A 60 s timeout also ends the conversation. | This keeps Esc meaning "stop and end" in every state. It needs no extra round trip and no unverified agent behaviour. |
 | D7 | Session title | The brief suggests "NC Voice <date>". Contract §1.1 suggests leaving the title out, so the server titles the session from the first transcript. | Send `title = strftime("NC Voice %Y-%m-%d %H:%M")` (`config.CONVERSATION.session_title_format`). Setting the value to `None` gives the server behaviour. | Voice sessions are easy to recognise in the web UI. It is a one-line change if the product prefers transcript titles. |
@@ -64,6 +65,7 @@ nc-voice/
 │       ├── scalable/apps/io.github.funana777.NCVoice.svg
 │       └── symbolic/apps/io.github.funana777.NCVoice-symbolic.svg
 │                            io.github.funana777.NCVoice-listening-symbolic.svg
+│                            io.github.funana777.NCVoice-muted-symbolic.svg
 │                            io.github.funana777.NCVoice-wakeword-symbolic.svg
 ├── src/nc_voice/
 │   ├── __init__.py          version                                  (architect, done)
@@ -96,9 +98,9 @@ nc-voice/
 └── tests/                   see section 10
 ```
 
-### Running and installing (system Python 3.12, apt only)
+### Running and installing (system Python: 3.12 on Ubuntu 24.04, 3.14 on 26.04; apt only)
 
-apt line for the README (all Ubuntu 24.04 packages):
+apt line for the README (Ubuntu 24.04 and 26.04):
 
 ```
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 \
@@ -305,6 +307,7 @@ HOTKEY_ALTERNATIVE = "<Control><Super>space"
 HOTKEY_NAME = "NC Voice: start or stop conversation"
 HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice/"
 # and the same four as MUTE_HOTKEY_*: <Super><Alt>m, <Control><Super>m, .../nc-voice-mute/ (F19)
+MUTE_REPEAT_S = 1.0  # GNOME repeats a custom shortcut while the keys are held (F19)
 
 REQUIRED_PARTS = (ServerPart.SPEECH_TO_TEXT, ServerPart.CHAT_MODEL, ServerPart.TEXT_TO_SPEECH,
                   ServerPart.CONTEXT_AGENT, ServerPart.CONTEXT_AGENT_AUDIO)
@@ -497,6 +500,8 @@ class Controller:
     def state(self) -> ConvState
     @property
     def active(self) -> bool
+    def set_muted(self, muted: bool) -> None:
+        """Close the microphone before this returns, and keep it closed until unmuted (F19)."""
     def invalidate_server_check(self) -> None
     @property
     def quiet(self) -> bool: """No earcon and no phrase is playing."""
@@ -511,7 +516,7 @@ Effect execution (binding):
 | Effect | Controller action |
 |---|---|
 | `ConversationStarted(src)` | `observer.conversation_started(src)` for all (app.py pauses the wake word **synchronously** here and presents the window). |
-| `SetStage(s, sd)` | `observer.stage_changed(s, sd)`. Exception: `LISTENING` is announced by `StartRecording`, at the moment the microphone really opens. |
+| `SetStage(s, sd)` | `observer.stage_changed(s, sd)`. Exception: `LISTENING` is announced by `StartRecording`, at the moment the microphone really opens. While muted, `StartRecording` announces `MUTED` instead and waits (F19). |
 | `PrepareConversation(tok)` | `runner.submit(self._prepare, ok -> handle(PrepareDone(tok, sid)), err -> handle(PrepareFailed(tok, config.make_app_error(err))))`. `_prepare` (worker thread): backend is None -> raise `NotLoggedInError`. Stopped already -> `OperationCancelled` (also after the check). Reuse the cached `ServerCheck` if younger than `network.server_check_max_age_s` and `ok`; otherwise call `backend.check_server()` and cache it under a lock. If `not assistant_enabled`, raise `AssistantDisabledError`. If `missing`, raise `MissingPartsError(missing)`. Return `backend.create_session(config.session_title())`. |
 | `StartRecording(tok)` | Wait until no phrase and no earcon plays (its length plus `EARCON_SETTLE_MS`, F9) and the previous recorder has reported `on_done`. If `listening_cue()`, play `LISTENING` first and wait for its end. Then `observer.stage_changed(LISTENING, False)`; `config.ensure_private_dirs(recordings_dir)` (a cleaning tool may have removed the cache); `path = recordings_dir / f"{uuid4().hex}.{ext}"`; `audio.start_recording(path, lambda: handle(SpeechStarted(tok)), lambda r, p: handle(RecordingFinished(tok, r, p)))`. |
 | `CancelRecording()` | `audio.cancel_recording()`. |
@@ -1002,8 +1007,9 @@ class TrayIcon:
     def take_activation_token(self) -> str | None
 ```
 
-Menu (ids fixed): 1 "Start conversation" / "Stop conversation" (toggle), 2 "Show window",
-3 separator, 4 "Settings", 5 "Quit".
+Menu (in this order, ids fixed): 1 "Start conversation" / "Stop conversation" (toggle),
+6 "Mute microphone" / "Unmute microphone" (F19), 2 "Show window", 3 separator, 4 "Settings",
+5 "Quit".
 
 ### 4.12 `hotkey.py` and `autostart.py` (WP4)
 
@@ -1029,7 +1035,7 @@ Broken paths in the user's own list of shortcuts are skipped and left as they ar
 end the process for them.
 
 `command` and `launcher` are shell-quoted command lines from `app.launcher_command()` (for the
-shortcut, Preferences adds `--toggle`): `$NC_VOICE_LAUNCHER`, else `shutil.which("nc-voice")`, else `f"{sys.executable} -m nc_voice"` (the last form works only
+shortcuts, Preferences adds `--toggle` or `--toggle-mute`): `$NC_VOICE_LAUNCHER`, else `shutil.which("nc-voice")`, else `f"{sys.executable} -m nc_voice"` (the last form works only
 if nc_voice can be imported; Preferences warns in that case). If `~/.local/bin/nc-voice` is a link
 to the same launcher, the link is used: it stays valid when the folder of the app moves. An installed
 app also corrects the command of an existing shortcut and autostart entry at every start.
@@ -1077,6 +1083,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
     def cancel_login(self) -> None
     logging_in: bool                                    # the user is busy in the browser
     def set_wake_word_status(self, status: WakeWordStatus) -> None
+    def set_muted(self, muted: bool) -> None             # F19
     # + all ConversationObserver methods
 ```
 
@@ -1086,6 +1093,8 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
   (`@error_bg_color`) while `StageInfo.mic_on`. A transcript ListBox of selectable, wrapping
   bubbles (user right, assistant left) that auto-scrolls. A "Stop (Esc)" button and a
   "Start" button (visible in IDLE/ERROR).
+- Mute (F19): a microphone button in the header bar, crossed out only while muted, and an
+  "Unmute" button in `Stage.MUTED`. While muted, the pill says "Microphone muted".
 - Window title: `f"NC Voice – {info.title}"`, plus `" (microphone on)"` while `mic_on`.
 - Stage changes are announced with `ui.a11y.announce` (MEDIUM), except STARTING and LISTENING: the
   microphone would record the screen reader. A sound replaces them (`listening_cue`, 4.5).
@@ -1093,7 +1102,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
 - Confirmation bar (hidden by default): the prompt label, an action list (names), a
   **Confirm** button (suggested-action, default widget) and a **Cancel** button. Cancel calls
   `on_confirm(False)`.
-- Accelerators, set by app.py: `win.stop` = Escape, which runs `controller.handle(Stop(ESCAPE))`
+- Accelerators, set by app.py: `app.mute` = Ctrl+M (F19). `win.stop` = Escape, which runs `controller.handle(Stop(ESCAPE))`
   in every state. `win.confirm` = Return / KP_Enter, enabled only while the confirmation bar
   is visible.
 - Errors: an Adw.Banner with the message. For `AUTH` / `NOT_LOGGED_IN` its button is
@@ -1136,9 +1145,10 @@ class PreferencesDialog(Adw.PreferencesDialog):   # Adw >= 1.5
 Groups:
 
 - **Account**: server, login name and user id, plus "Log out".
-- **Shortcut**: a row showing `hotkey.current()`. Buttons "Set up shortcut (Super+Alt+Space)"
-  and "Use Ctrl+Super+Space", which install only on click. Conflicts are shown in a
-  subtitle. There is a "Remove" button. An unexpected error gives a toast.
+- **Keyboard Shortcut** and **Mute Shortcut** (F19): two groups that work the same way. A row
+  shows `hotkey.current(shortcut)` with a "Remove" button. Below it, each offered shortcut that
+  is not in use has a row with the button "Set Up", or "Use This" if another one is set up. They
+  install only on click. Conflicts are shown in a subtitle. An unexpected error gives a toast.
 - **Conversation**: a switch "Say a short phrase while you wait", subtitle "Off: a soft sound
   instead", saved with `settings.update(say_phrases=...)`.
 - **Start at login**: a switch bound to `autostart`.
@@ -1164,7 +1174,8 @@ def launcher_command() -> str
 def main(argv: list[str] | None = None) -> int
 ```
 
-- Options: `add_main_option("toggle")`, `("background")`, `("version")`, `("debug")`.
+- Options: `add_main_option("toggle")`, `("toggle-mute")`, `("background")`, `("version")`, `("debug")`.
+  `--toggle-mute` without a running app prints "NC Voice is not running." and exits 0.
   `--version` prints `nc-voice 0.2.0` and exits 0 in `do_handle_local_options` (returns 0).
 - `do_startup`:
   - Call `hold()`.
@@ -1175,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int
     the top bar searches only there, and without an `index.theme` it finds no icons in sub-folders.
   - Add `config.data_dir()/icons` with `Gtk.IconTheme.get_for_display(...).add_search_path`.
   - Create the WakeWordService (`on_detected = lambda: controller.handle(Start(StartSource.WAKE_WORD))`).
-  - Register the actions `app.toggle`, `app.show`, `app.preferences`, `app.quit`,
+  - Register the actions `app.toggle`, `app.mute`, `app.show`, `app.preferences`, `app.quit`,
     `win.stop`, `win.confirm` and the accelerators.
   - Then call `account.load(...)`. On success: `NCClient(creds, ca_file=settings.ca_file)`,
     then `controller.set_backend(client, server=, user_id=)` and
@@ -1201,7 +1212,7 @@ def main(argv: list[str] | None = None) -> int
   - `confirmation_requested`: if the window is not active, a notification (default action
     `app.show`), withdrawn with `confirmation_hidden`.
   - `conversation_ended`: `controller.when_quiet(...)`, and then `wake_word.resume()` if it is
-    still enabled, an account exists, the screen is not locked, the conversation did not end with an
+    still enabled, an account exists, the app is not muted, the screen is not locked, the conversation did not end with an
     `AUTH` error (the login page has no microphone indicator) and no new conversation runs (F9); tray state WAKE_WORD or IDLE;
     item 1 becomes "Start conversation". On an `AUTH` error, `window.show_login(server)`.
 - On a cleanup `on_auth_error` or a conversation `AUTH` error the app does **not** log out
@@ -1212,9 +1223,10 @@ def main(argv: list[str] | None = None) -> int
   `account.logout(creds, ...)`, then `window.show_login()`.
 - While the user logs in with the browser, the shortcut and the wake word do not start a
   conversation: it would end the login.
-- Without a tray and with the window hidden, a notification says that the wake word listens.
+- Without a tray and with the window hidden, a notification says that the wake word listens, or
+  that NC Voice is muted (with a button "Unmute").
 - Screen lock: when it starts, `Stop(SCREEN_LOCK)` and `wake_word.pause()`; nothing opens the
-  microphone until it ends. Then the wake word resumes if it is on.
+  microphone until it ends. Then the wake word resumes if it is on and the app is not muted.
 - SIGINT, SIGTERM and SIGHUP (the terminal was closed) quit cleanly.
 - Quit: `controller.shutdown()`, `phrases.stop()`, `wake_word.disable()` (without persisting), `tray.stop()`,
   `account.when_idle(...)` (at most 2 s), `shutdown()` of all three workers, `release()`, `quit()`. If a network call still runs after 2 s, the
@@ -1359,6 +1371,7 @@ shows the text at once and stays in **Thinking** for this time, at most about 30
    pauses the listener synchronously (mic released) before `PrepareConversation`, so only
    one capture stream is open at a time. From here on the flow is identical to the hotkey.
 5. On `ConversationEnded`: when the goodbye or error sound has ended, `resume()`, and detections are ignored for 1.5 s.
+   While muted (F19) or behind the lock screen (F10) it stays paused.
 6. On app start with `wake_word_enabled` true: `enable()` runs after login. If vosk or the
    model has disappeared or is damaged, the app saves the setting as off, and Preferences
    (or a notification, if they are closed) say what is missing. The app keeps working.
@@ -1500,7 +1513,7 @@ change to an interface goes through the architect, who updates this file and `ty
 | `src/nc_voice/audio.py`, `wakeword.py` | **WP3 audio** |
 | `tests/test_vad.py`, `test_audio_pipelines.py`, `test_earcons.py`, `test_wakeword.py`, `test_gst_smoke.py` | **WP3 audio** |
 | `src/nc_voice/app.py`, `__main__.py`, `tray.py`, `hotkey.py`, `autostart.py`, `ui/__init__.py`, `ui/window.py`, `ui/login.py`, `ui/preferences.py` | **WP4 desktop** |
-| `data/**` (desktop file, metainfo, 4 icons), `tests/data/**` | **WP4 desktop** |
+| `data/**` (desktop file, metainfo, 5 icons), `tests/data/**` | **WP4 desktop** |
 | `tests/test_hotkey.py`, `test_autostart.py`, `test_tray.py`, `test_window.py`, `test_app.py`, `test_smoke_app.py` | **WP4 desktop** |
 | `tests/test_end_to_end.py` | Integration |
 | `README.md`, `pyproject.toml`, `LICENSE`, `.gitignore`, `scripts/nc-voice`, `scripts/install.sh`, `scripts/install-wakeword.sh`, `scripts/run-tests.sh`, `tests/test_scripts.py` | **WP5 docs/packaging** |
@@ -1531,11 +1544,12 @@ Notes for parallel work:
 2. Whether STT providers accept Ogg/Opus (D1 keeps WAV). UNVERIFIED.
 3. `tasktypes` includes internal types on Nextcloud 35/36 releases (D3 was verified on
    server master only).
-4. That the VAD levels (-38/-45 dBFS) suit real microphones. Tune on the user's Ubuntu
-   machine; the only change is in `config.VOICE`.
-5. gnome-shell grabbing `<Super><Alt>space` and gsd-media-keys passing
-   `XDG_ACTIVATION_TOKEN` (focus on Wayland); GNOME Settings tolerating our non-`customN`
-   dconf path. UNVERIFIED (desktop research). Fallback: the next free `customN`.
+4. That the VAD levels (-38/-45 dBFS) suit other microphones and noisy rooms. They work with one
+   real microphone. The only place to tune them is `config.VOICE`.
+5. The conversation shortcut works on a real Ubuntu 26.04 desktop. Still UNVERIFIED: the mute
+   shortcut `<Super><Alt>m` there; gsd-media-keys passing `XDG_ACTIVATION_TOKEN` (focus on
+   Wayland); GNOME Settings tolerating our non-`customN` dconf path. Fallback: the next free
+   `customN`.
 6. Wake-word start focus: `present()` without an activation token may show "NC Voice is
    ready" instead of focusing on Wayland, so Esc needs a click first. The hotkey and the
    tray always work.

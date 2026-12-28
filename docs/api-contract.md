@@ -1,10 +1,12 @@
 # NC Voice: server API contract (version 1)
 
-This contract comes only from the Nextcloud Assistant server code checked out at
-`/home/user/assistant` (commit `d41f5eb`, app version 4.4.0, needs Nextcloud 35 or 36,
-`appinfo/info.xml:65,84`). File references are relative to that checkout. Anything
-that depends on Nextcloud server core code (which is not checked out) is marked
-**UNVERIFIED**, or is cited from the Nextcloud developer docs (docs MCP).
+This contract comes from the public code of the Nextcloud Assistant app,
+https://github.com/nextcloud/assistant at commit `d41f5eb` (app version 4.4.0, needs
+Nextcloud 35 or 36, `appinfo/info.xml:65,84`). File references without a repository name are
+relative to that repository. A few points were checked in https://github.com/nextcloud/server
+at commit `44203b7` ("server master"). Other points that depend on Nextcloud server code are
+marked **UNVERIFIED**, or are cited from the Nextcloud developer documentation,
+https://docs.nextcloud.com ("docs MCP" below).
 
 ## 0. General rules
 

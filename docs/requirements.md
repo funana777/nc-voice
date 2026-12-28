@@ -9,7 +9,7 @@ existing chat API (server code: https://github.com/nextcloud/assistant).
 
 ## The experience
 
-1. Press the hotkey (for example Super+Space). A small window opens and listens.
+1. Press the hotkey (Super+Alt+Space). A small window opens and listens.
 2. Speak. The app notices when you stop talking.
 3. The Assistant answers out loud. The text also shows in the window.
 4. The app listens again. You just keep talking.
@@ -52,14 +52,21 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   server until the phrase is heard; then the normal conversation starts, exactly
   as if the hotkey was pressed. While wake-word listening is on, the app shows a
   clear microphone indicator (tray icon state and the window when open). Wake-word
-  listening pauses during a conversation and resumes after it. The hotkey always
-  works. Vosk is the only runtime dependency that is not an Ubuntu apt package.
+  listening pauses during a conversation, while muted and while the screen is locked, and
+  resumes after it. The hotkey also works with the wake word switched off. Vosk is the only runtime dependency that is not an Ubuntu apt package.
   Vosk and the model (vosk-model-small-en-us-0.15) are downloaded together on first
   enable (about 49 MB), after one question, into engine/ and models/ in
   GLib.get_user_data_dir()/nc-voice/. No Terminal, no password and no restart. If
   the download fails or is cancelled, the switch goes back to off and says why. On a
   computer without a matching download it says so. With the switch off (the
   default), the microphone is on only during a conversation.
+- **Mute.** The user can mute the microphone for NC Voice only; other apps still hear it.
+  It closes the microphone at once, also for the wake word, and only the user opens it again.
+  A conversation waits, and the window shows the stage Muted. Mute is not saved.
+- **Screen lock.** While the screen is locked, the microphone is off, also for the wake word.
+  Locking ends a conversation.
+- **Confirming an action.** The app asks before the Assistant does something that needs a
+  confirmation. The user confirms with Enter or a click, not by voice.
 - **One design.** The behaviour (sounds, stages, silence timeout, way to stop)
   should be easy to share with the Apple client later. Keep these values in one
   place in the code.
@@ -70,7 +77,7 @@ the optional wake word (see Decisions). The app always shows when it is listenin
 | --- | --- |
 | Hands-free loop: listen, answer, listen again | Wake words other than "Hey Nextcloud", other languages |
 | Optional wake word "Hey Nextcloud" (off by default, on-device) | |
-| Hotkey and tray icon | Interrupting the Assistant while it speaks |
+| Hotkey, tray icon and mute | Interrupting the Assistant while it speaks |
 | Login with the browser (Nextcloud Login Flow v2); app password kept in the GNOME keyring | Transcribing speech on the device (only the wake phrase is detected locally) |
 | Answers spoken and shown as text | Store release (Snap or Flathub) |
 | Assistant tools through the existing agent | Desktops other than Ubuntu with GNOME |

@@ -356,12 +356,13 @@ Did you use this script before? Then everything keeps working. You do not need t
 
 ## What has been tested
 
-**Tested by a person, on a real Ubuntu desktop and a real production server:**
+**Tested by a person, on a real Ubuntu 26.04 desktop and a real production server:**
 
 - Whole conversations with a real microphone and a human voice
 - The wake word "Hey Nextcloud"
 - The short phrases while you wait
-- The keyboard shortcut
+- The keyboard shortcut that starts and stops a conversation
+- Mute and unmute during a conversation
 - The top bar icon. It changes while the microphone is on.
 - Locking the screen ends the conversation
 - One question in German: the answer came in German, but the voice of that server read it like English.
@@ -390,13 +391,15 @@ Did you use this script before? Then everything keeps working. You do not need t
 - Noisy rooms, and many different voices, accents and microphones
 - A server voice that speaks German, and other languages than English and German
 - Nextcloud 36
+- Ubuntu 24.04 on a real desktop
 - A real screen reader
-- Mute on a real desktop with a real microphone
+- The mute shortcut **Alt+Super+M** on a real desktop
+- Mute during a call in another app
 - "Hey Nextcloud" on a computer with an ARM processor
 
 So on another computer or server, you can still find problems that we did not see.
 
-## Not in version 1
+## Not in this version
 
 - Interrupting the Assistant by speaking
 - Confirming an action by voice (use a click or **Enter**)
