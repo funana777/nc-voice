@@ -40,8 +40,9 @@ in the server is reported there, not hidden here.
 ## Testing
 
 - `scripts/run-tests.sh` runs everything on a hidden display, in about 5 minutes. It also takes single files.
-- There is no CI. Nothing runs by itself on a pull request, so its description is the only record of the tests.
-- Tests without their tools are skipped, not failed. Without the wake word engine, its recognition is untested.
+- CI runs all tests on every pull request and every push to `main`, on Ubuntu 24.04 and 26.04.
+- Tests without their tools are skipped, not failed. CI does not have the wake word engine, so a green check
+  says nothing about how well "Hey Nextcloud" is recognised.
 - The tests use a fake server. Real sound, focus and shortcuts need a person at a real desktop.
 
 ## Pull request description
