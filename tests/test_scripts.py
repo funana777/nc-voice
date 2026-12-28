@@ -301,6 +301,7 @@ def test_uninstall_keeps_everything_it_did_not_create(repo: Path, home: Path) ->
         ".local/share/applications/other.desktop": "[Desktop Entry]\nType=Application\nName=O\nExec=true\n",
         ".local/share/icons/hicolor/scalable/apps/other.svg": "<svg/>",
         ".local/share/nc-voice/models/model/data": "model",
+        ".local/share/nc-voice/engine/abi/vosk.py": "engine",
         ".config/nc-voice/settings.json": "{}",
     }
     for name, text in other.items():
@@ -316,6 +317,7 @@ def test_uninstall_keeps_everything_it_did_not_create(repo: Path, home: Path) ->
     assert after == before
     assert f"{home}/.config/nc-voice" in result.stdout
     assert f"{home}/.local/share/nc-voice/models" in result.stdout
+    assert f"{home}/.local/share/nc-voice/engine" in result.stdout
 
 
 def test_uninstall_keeps_a_file_the_user_edited(repo: Path, home: Path) -> None:
@@ -442,8 +444,41 @@ def test_wakeword_install_repeat_and_uninstall(repo: Path, home: Path, tmp_path:
     result = run(script, "--uninstall", home=home)
     assert result.returncode == 0, result.stderr
     assert not venv.exists() and model.is_dir()
-    assert "Kept the speech model" in result.stdout
+    assert "Kept the speech model" in result.stdout and "Kept the speech engine" not in result.stdout
+    assert run(script, home=home, **env).returncode == 0
+    model.rmdir()
+    model.parent.joinpath("..", "engine").mkdir()
+    assert run(script, "--uninstall", home=home).returncode == 0
+    assert not (home / ".local/share/nc-voice").exists()  # only empty folders were left
+    model.mkdir(parents=True)
+    engine = home / ".local/share/nc-voice/engine/abi"
+    engine.mkdir(parents=True)
+    result = run(script, "--uninstall", home=home)
+    assert engine.is_dir() and "Kept the speech engine" in result.stdout and str(engine.parent) in result.stdout
     assert "Nothing to remove" in run(script, "--uninstall", home=home).stdout
+
+
+def test_empty_download_folders_are_not_reported(repo: Path, home: Path) -> None:
+    """A download that was cancelled or failed may have left them."""
+    data = home / ".local/share/nc-voice"
+
+    def leftovers() -> None:
+        for name in ("engine", "models"):
+            (data / name).mkdir(parents=True, exist_ok=True)
+
+    leftovers()
+    result = run(repo / "scripts/install-wakeword.sh", "--uninstall", home=home)
+    assert result.returncode == 0 and "Kept" not in result.stdout, result.stdout + result.stderr
+    result = install(repo, home, "--uninstall")  # was never installed
+    assert result.returncode == 0 and str(data) not in result.stdout, result.stdout + result.stderr
+    assert install(repo, home).returncode == 0
+    leftovers()
+    result = install(repo, home, "--uninstall")
+    assert result.returncode == 0 and str(data / "engine") not in result.stdout, result.stdout + result.stderr
+    assert not data.exists()
+    (data / "engine/abi").mkdir(parents=True)  # a real one is kept and named
+    result = install(repo, home, "--uninstall")
+    assert str(data / "engine") in result.stdout and str(data / "models") not in result.stdout
 
 
 def test_wakeword_reports_a_failed_download(repo: Path, home: Path, tmp_path: Path) -> None:

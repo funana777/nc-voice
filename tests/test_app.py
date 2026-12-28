@@ -103,9 +103,9 @@ class FakeWakeWord:
     def __init__(self, runner, on_detected) -> None:
         self.on_detected = on_detected
         self.status = WakeWordStatus.OFF
-        self.vosk = self.model = True
+        self.vosk = self.model = self.supported = True
         self.opened = 0
-        self.download = None
+        self.running = None
         self._callbacks: list = []
 
     def connect_status(self, callback):
@@ -120,17 +120,33 @@ class FakeWakeWord:
 
     def enable(self, *, paused=False):
         if not self.vosk:
-            return self._set(WakeWordStatus.NO_VOSK)
+            return self._set(WakeWordStatus.NOT_DOWNLOADED if self.supported else WakeWordStatus.UNSUPPORTED)
         if not self.model:
-            return self._set(WakeWordStatus.NO_MODEL)
+            return self._set(WakeWordStatus.NOT_DOWNLOADED)
         return self._set(WakeWordStatus.PAUSED if paused else WakeWordStatus.LISTENING)
 
-    def download_model(self, on_progress, on_done):
-        self.download = SimpleNamespace(progress=on_progress, done=on_done)
+    def missing(self):
+        parts = {}
+        if not self.vosk:
+            parts["speech engine"] = config.WAKE_WORD.engine["cpython-312-x86_64-linux-gnu"]
+        if not self.model:
+            parts["speech model"] = (config.WAKE_WORD.model,)
+        return parts
+
+    def download(self, on_progress, on_done):
+        self.running = SimpleNamespace(progress=on_progress, done=on_done)
         self._set(WakeWordStatus.DOWNLOADING)
 
     def disable(self):
         self._set(WakeWordStatus.OFF)
+        running, self.running = self.running, None
+        if running is not None:
+            running.done(AppError(ErrorKind.INTERNAL, "The download was cancelled."))
+
+    def finish_download(self, error=None):
+        running, self.running = self.running, None
+        self.vosk = self.model = error is None
+        running.done(error)
 
     def pause(self):
         if self.status is WakeWordStatus.LISTENING:
@@ -766,62 +782,192 @@ def test_settings_switch_the_wake_word(make_app):
     assert not parts.store.load().wake_word_enabled
 
 
-def test_settings_explain_a_missing_vosk(make_app):
+def test_settings_say_that_the_computer_is_not_supported(make_app):
     parts = make_app()
-    parts.wake_word.vosk = False
+    parts.wake_word.vosk = parts.wake_word.supported = False
     dialog = open_settings(parts)
     dialog._wake_word_row.set_active(True)
     assert not dialog._wake_word_row.get_active()
-    assert "scripts/install-wakeword.sh" in dialog._wake_word_row.get_subtitle()
+    assert "not supported" in dialog._wake_word_row.get_subtitle()
+    assert parts.window.get_visible_dialog() is dialog  # no question
     assert not parts.store.load().wake_word_enabled
 
 
-def ask_for_model(parts):
-    parts.wake_word.model = False
+def answer(question, label):
+    """Click a button of an Adw.AlertDialog."""
+    from gi.repository import Gtk
+
+    def buttons(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            if isinstance(child, Gtk.Button) and child.get_label() == label:
+                yield child
+            yield from buttons(child)
+            child = child.get_next_sibling()
+
+    next(buttons(question)).emit("clicked")
+    iterate(timeout=0.4)  # until the question is gone
+
+
+def ask_for_download(parts, *, vosk=False):
+    parts.wake_word.vosk, parts.wake_word.model = vosk, False
     dialog = open_settings(parts)
     dialog._wake_word_row.set_active(True)
-    iterate(timeout=0.2)
+    iterate(timeout=0.6)  # a dialog that is closed before it has drawn a few frames stays open
     question = parts.window.get_visible_dialog()
-    assert "alphacephei.com" in question.get_body() and "40 MB" in question.get_body()
-    assert parts.wake_word.download is None  # nothing before the user agrees
+    assert parts.wake_word.running is None  # nothing before the user agrees
     return dialog, question
 
 
-def test_model_is_downloaded_only_with_consent(make_app):
+def test_one_question_and_one_progress_bar_for_everything(make_app):
     parts = make_app()
-    dialog, question = ask_for_model(parts)
-    question.emit("response", "download")
-    assert dialog._progress_row.get_visible()
-    parts.wake_word.download.progress(0.5)
+    dialog, question = ask_for_download(parts)
+    for text in ("speech engine and a speech model", "49 MB", "files.pythonhosted.org and alphacephei.com",
+                 "stays on this device"):
+        assert text in question.get_body()
+    answer(question, "Download")
+    assert dialog._progress_row.get_visible() and dialog._cancel_button.get_sensitive()
+    assert not parts.store.load().wake_word_enabled  # quitting now leaves the switch off
+    parts.wake_word.running.progress(0.5)
     assert dialog._progress.get_fraction() == 0.5
-    parts.wake_word.model = True
-    parts.wake_word.download.done(None)
+    parts.wake_word.finish_download()
     assert parts.wake_word.status is WakeWordStatus.LISTENING
     assert parts.store.load().wake_word_enabled and dialog._wake_word_row.get_active()
     assert not dialog._progress_row.get_visible()
 
 
-def test_declined_or_failed_download_leaves_the_switch_off(make_app):
+def test_question_names_only_what_is_missing(make_app):
+    _dialog, question = ask_for_download(make_app(), vosk=True)
+    body = question.get_body()
+    assert "speech model" in body and "41 MB" in body and "alphacephei.com" in body
+    assert "engine" not in body and "pythonhosted" not in body
+
+
+def test_declined_cancelled_or_failed_download_leaves_the_switch_off(make_app):
     parts = make_app()
-    dialog, question = ask_for_model(parts)
-    question.emit("response", "cancel")
-    assert parts.wake_word.download is None and not dialog._wake_word_row.get_active()
-    question.force_close()
-    dialog, question = ask_for_model(parts)
-    question.emit("response", "download")
-    parts.wake_word.download.done(AppError(ErrorKind.NETWORK, "Cannot reach the server."))
+    dialog, question = ask_for_download(parts)
+    answer(question, "Cancel")
+    assert parts.wake_word.running is None and not dialog._wake_word_row.get_active()
+
+    dialog, question = ask_for_download(parts)
+    answer(question, "Download")
+    dialog._cancel_button.emit("clicked")
+    assert not dialog._wake_word_row.get_active() and dialog._wake_word_row.get_sensitive()
+    assert dialog._wake_word_row.get_subtitle() == "The download was cancelled."
+    assert not dialog._progress_row.get_visible()
+
+    dialog, question = ask_for_download(parts)
+    answer(question, "Download")
+    parts.wake_word.finish_download(AppError(ErrorKind.NETWORK, "The download failed."))
     assert not dialog._wake_word_row.get_active()
-    assert "Cannot reach the server." in dialog._wake_word_row.get_subtitle()
+    assert dialog._wake_word_row.get_subtitle() == "The download failed."
     assert not parts.store.load().wake_word_enabled
+
+
+def start_download(parts, *, keep_open=True):
+    dialog, question = ask_for_download(parts)
+    answer(question, "Download")
+    if not keep_open:
+        dialog.close()
+        assert iterate(lambda: parts.window.get_visible_dialog() is None and not dialog.get_mapped())
+    return dialog
+
+
+def test_download_that_fails_while_settings_are_closed_is_reported(make_app):
+    parts = make_app()
+    dialog = start_download(parts, keep_open=False)
+    parts.wake_word.finish_download(AppError(ErrorKind.NETWORK, "The download failed."))
+    assert list(parts.notifications) == ["wake-word-off"]
+    assert open_settings(parts) is dialog and parts.notifications == {}
+    assert not dialog._wake_word_row.get_active()
+    assert dialog._wake_word_row.get_subtitle() == "The download failed."  # still there
+
+    dialog._wake_word_row.set_active(True)  # a new try starts without the old message
+    iterate(timeout=0.6)
+    answer(parts.window.get_visible_dialog(), "Cancel")
+    assert dialog._wake_word_row.get_subtitle().startswith("Off.")
+
+
+def test_download_error_is_not_reported_twice_or_at_quit(make_app):
+    parts = make_app()
+    start_download(parts)
+    parts.wake_word.finish_download(AppError(ErrorKind.NETWORK, "The download failed."))
+    assert parts.notifications == {}  # the open Settings show it
+    start_download(parts, keep_open=False)
+    parts.app._quit()
+    assert parts.notifications == {}
+
+
+@pytest.mark.parametrize("end", ["cancel", "failure", "success"])
+def test_focus_and_screen_reader_follow_the_end_of_a_download(make_app, monkeypatch, end):
+    from nc_voice.ui import a11y
+
+    said = []
+    parts = make_app()
+    dialog = start_download(parts)
+    row, cancel = dialog._wake_word_row, dialog._cancel_button
+    assert iterate(cancel.is_focus)
+    monkeypatch.setattr(a11y, "announce", lambda _widget, text, _priority: said.append(text))
+    if end == "cancel":
+        cancel.emit("clicked")
+    else:
+        parts.wake_word.finish_download(AppError(ErrorKind.NETWORK, "It failed.") if end == "failure" else None)
+    iterate(timeout=0.1)
+    focus = parts.window.get_focus()
+    assert focus is not None and (focus is row or focus.is_ancestor(row))
+    expected = {"cancel": "The download was cancelled.", "failure": "It failed.",
+                "success": f"The download is finished. {row.get_subtitle()}"}
+    assert said == [expected[end]]
+
+
+def test_progress_bar_has_a_name_for_screen_readers(make_app):
+    from gi.repository import Gtk
+
+    dialog = open_settings(make_app())
+    assert Gtk.test_accessible_has_property(dialog._progress, Gtk.AccessibleProperty.LABEL)
+
+
+def test_switch_goes_off_when_a_part_is_damaged(make_app):
+    """The engine loads in the background, so the problem shows only after the switch is on."""
+    parts = make_app()
+    dialog = open_settings(parts)
+    dialog._wake_word_row.set_active(True)
+    parts.wake_word.model = False
+    parts.wake_word._set(WakeWordStatus.NOT_DOWNLOADED)
+    assert not parts.store.load().wake_word_enabled and not dialog._wake_word_row.get_active()
+    assert dialog._wake_word_row.get_subtitle() == (
+        "The speech model is missing or damaged. Switch this on to download it.")
+    assert parts.notifications == {}
+    dialog._wake_word_row.set_active(True)  # once is enough to get the question
+    iterate(timeout=0.2)
+    assert "speech model" in parts.window.get_visible_dialog().get_body()
+
+
+@pytest.mark.parametrize(("supported", "text"), [
+    (True, "speech engine is missing or damaged"), (False, "not supported")])
+def test_start_without_a_usable_engine_switches_the_wake_word_off(make_app, monkeypatch, supported, text):
+    """For example after an upgrade of Ubuntu with another Python version."""
+    real_init = FakeWakeWord.__init__
+
+    def init(self, *args):
+        real_init(self, *args)
+        self.vosk, self.supported = False, supported
+
+    monkeypatch.setattr(FakeWakeWord, "__init__", init)
+    parts = make_app(wake_word=True)
+    assert not parts.store.load().wake_word_enabled
+    assert list(parts.notifications) == ["wake-word-off"]  # nothing else is visible after a login
+    dialog = open_settings(parts)
+    assert not dialog._wake_word_row.get_active() and text in dialog._wake_word_row.get_subtitle()
+    assert parts.notifications == {}
 
 
 def test_download_finishing_during_a_conversation_leaves_the_wake_word_paused(make_app):
     parts = make_app()
-    _dialog, question = ask_for_model(parts)
-    question.emit("response", "download")
+    _dialog, question = ask_for_download(parts)
+    answer(question, "Download")
     parts.app._toggle(StartSource.HOTKEY)
-    parts.wake_word.model = True
-    parts.wake_word.download.done(None)
+    parts.wake_word.finish_download()
     assert parts.audio.mic_open and parts.wake_word.status is WakeWordStatus.PAUSED
     assert parts.wake_word.opened == 0  # not even for a moment
 

@@ -8,6 +8,7 @@ import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 import gi
 
@@ -20,17 +21,16 @@ from ..account import AccountManager  # noqa: E402
 from ..settings import SettingsStore  # noqa: E402
 from ..types import AppError, Credentials, WakeWordStatus  # noqa: E402
 from ..wakeword import WakeWordService  # noqa: E402
+from . import a11y  # noqa: E402
 
 log = logging.getLogger(__name__)
 
 _WAKE_WORD_TEXT = {
     WakeWordStatus.OFF: "Off. The microphone is on only during a conversation.",
-    WakeWordStatus.NO_VOSK: (
-        "Install the optional wake-word support: run scripts/install-wakeword.sh, "
-        "then restart NC Voice."
+    WakeWordStatus.UNSUPPORTED: (
+        "This computer is not supported: there is no speech engine for its processor or Python version."
     ),
-    WakeWordStatus.NO_MODEL: "The speech model is not downloaded yet.",
-    WakeWordStatus.DOWNLOADING: "Downloading the speech model…",
+    WakeWordStatus.DOWNLOADING: "Downloading…",
     WakeWordStatus.LOADING: "Starting…",  # the speech model is loading
     WakeWordStatus.LISTENING: "The microphone is on. Speech is checked on this device only.",
     WakeWordStatus.PAUSED: "Paused. The microphone is off.",
@@ -41,6 +41,15 @@ _RETENTION_TEXT = (
     "Spoken answers stay on your server until its own cleanup removes them, "
     "after about 6 months."
 )
+
+
+def wake_word_text(wake_word: WakeWordService) -> str:
+    """What the wake word is doing now, or why it cannot listen."""
+    if wake_word.status is not WakeWordStatus.NOT_DOWNLOADED:
+        return _WAKE_WORD_TEXT[wake_word.status]
+    missing = wake_word.missing()
+    are, them = ("is", "it") if len(missing) == 1 else ("are", "them")
+    return f"The {' and '.join(missing)} {are} missing or damaged. Switch this on to download {them}."
 
 
 @dataclass
@@ -56,6 +65,7 @@ class PreferencesDeps:
     launcher_command: str
     enable_wake_word: Callable[[], WakeWordStatus]  # never listens without an account
     on_shortcut_changed: Callable[[], None]
+    on_wake_word_failed: Callable[[str], None]  # it is off now, and nobody sees the reason here
     on_phrases_changed: Callable[[], None]
 
 
@@ -74,6 +84,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._deps = deps
         self._refreshing = False
         self._downloading = False
+        self._download_error: str | None = None  # shown until the next try
         page = Adw.PreferencesPage()
         for group in (
             self._build_account(),
@@ -142,8 +153,11 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._wake_word_row.connect("notify::active", self._wake_word_switched)
         group.add(self._wake_word_row)
         self._progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=140)
-        self._progress_row = self._row("Speech model")
+        self._progress.update_property([Gtk.AccessibleProperty.LABEL], ["Download progress"])
+        self._progress_row = self._row("Download")
         self._progress_row.add_suffix(self._progress)
+        self._cancel_button = self._button("Cancel", self._deps.wake_word.disable)
+        self._progress_row.add_suffix(self._cancel_button)
         self._progress_row.set_visible(False)
         group.add(self._progress_row)
         return group
@@ -257,13 +271,14 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _refresh_wake_word(self) -> None:
         logged_in = self._deps.get_credentials() is not None
         enabled = self._deps.settings.load().wake_word_enabled
-        status = self._deps.wake_word.status
         self._set_switch(self._wake_word_row, enabled or self._downloading)
         self._wake_word_row.set_sensitive(logged_in and not self._downloading)
         if not logged_in:
             text = "Log in first. The microphone is off."
+        elif self._download_error is not None and not enabled:
+            text = self._download_error
         else:
-            text = _WAKE_WORD_TEXT[status]
+            text = wake_word_text(self._deps.wake_word)
         self._wake_word_row.set_subtitle(text)
         self._progress_row.set_visible(self._downloading)
 
@@ -279,26 +294,30 @@ class PreferencesDialog(Adw.PreferencesDialog):
             self._refresh_wake_word()
 
     def _enable_wake_word(self) -> None:
+        self._download_error = None
         # Saved first: the app only lets the wake word listen while the switch is on.
         self._save_wake_word(True)
         status = self._deps.enable_wake_word()
-        if status in (WakeWordStatus.NO_VOSK, WakeWordStatus.NO_MODEL):
+        if status in (WakeWordStatus.UNSUPPORTED, WakeWordStatus.NOT_DOWNLOADED):
             self._save_wake_word(False)
         self._refresh_wake_word()
-        if status is WakeWordStatus.NO_VOSK:
-            self._wake_word_row.set_subtitle(_WAKE_WORD_TEXT[WakeWordStatus.NO_VOSK])
-        elif status is WakeWordStatus.NO_MODEL:
-            self._ask_for_model()
+        if status is WakeWordStatus.NOT_DOWNLOADED:
+            self._ask_for_download()
 
     def _save_wake_word(self, enabled: bool) -> None:
         self._deps.settings.update(wake_word_enabled=enabled)
 
-    def _ask_for_model(self) -> None:
+    def _ask_for_download(self) -> None:
+        missing = self._deps.wake_word.missing()
+        downloads = [download for part in missing.values() for download in part]
+        megabytes = sum(download.size for download in downloads) / 1_000_000
+        sites = dict.fromkeys(urlsplit(download.url).hostname for download in downloads)
         dialog = Adw.AlertDialog(
-            heading="Download the Speech Model?",
+            heading="Download Now?",
             body=(
-                f"Download the speech model (about {config.WAKE_WORD.model_size_mb} MB) "
-                "from alphacephei.com? It is used only on this device."
+                f"“Hey Nextcloud” needs a {' and a '.join(missing)}. "
+                f"This downloads about {megabytes:.0f} MB from {' and '.join(sites)}. "
+                "Listening stays on this device."
             ),
         )
         dialog.add_response("cancel", "Cancel")
@@ -306,10 +325,17 @@ class PreferencesDialog(Adw.PreferencesDialog):
         dialog.set_response_appearance("download", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("download")
         dialog.set_close_response("cancel")
-        dialog.connect("response", self._model_answer)
+        dialog.connect("response", self._download_answer)
+        dialog.connect("unmap", lambda _dialog: GLib.idle_add(self._show_progress))
         dialog.present(self)
 
-    def _model_answer(self, _dialog: Adw.AlertDialog, response: str) -> None:
+    def _show_progress(self) -> bool:
+        """The progress may be below the visible part of a small window: the focus scrolls to it."""
+        if self._downloading:
+            self._cancel_button.grab_focus()
+        return GLib.SOURCE_REMOVE
+
+    def _download_answer(self, _dialog: Adw.AlertDialog, response: str) -> None:
         if response != "download":
             self._deps.wake_word.disable()
             self._refresh_wake_word()
@@ -317,17 +343,31 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._downloading = True
         self._progress.set_fraction(0)
         self._refresh_wake_word()
-        self._deps.wake_word.download_model(self._progress.set_fraction, self._model_downloaded)
+        self._deps.wake_word.download(self._progress.set_fraction, self._downloaded)
 
-    def _model_downloaded(self, error: AppError | None) -> None:
+    def _downloaded(self, error: AppError | None) -> None:
         self._downloading = False
-        if error is None and self._deps.get_credentials() is not None:
-            self._enable_wake_word()
-            return
-        self._deps.wake_word.disable()
-        self._refresh_wake_word()
+        if self._cancel_button.is_focus():
+            # The row shows the result. The focus cannot go to an insensitive widget, and
+            # moves somewhere else once the button is hidden.
+            self._wake_word_row.set_sensitive(True)
+            self._wake_word_row.grab_focus()
         if error is not None:
-            self._wake_word_row.set_subtitle(f"The download failed. {error.message}")
+            self._deps.wake_word.disable()
+            self._download_error = error.message
+            self._refresh_wake_word()
+            if self.get_mapped():
+                a11y.announce(self, error.message, Gtk.AccessibleAnnouncementPriority.HIGH)
+            else:
+                self._deps.on_wake_word_failed(error.message)
+        elif self._deps.get_credentials() is not None:
+            self._enable_wake_word()
+            if self.get_mapped():
+                text = f"The download is finished. {self._wake_word_row.get_subtitle()}"
+                a11y.announce(self, text, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+        else:
+            self._deps.wake_word.disable()
+            self._refresh_wake_word()
 
     # ---- certificate -------------------------------------------------------
     def _choose_ca_file(self) -> None:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol, TypeVar, Union
+from typing import Any, Callable, Mapping, Protocol, TypeVar, Union
 
 T = TypeVar("T")
 
@@ -185,8 +185,8 @@ class LedgerKind(enum.Enum):
 
 class WakeWordStatus(enum.Enum):
     OFF = "off"  # switch off (default)
-    NO_VOSK = "no_vosk"  # python module vosk not importable
-    NO_MODEL = "no_model"  # model not downloaded yet
+    NOT_DOWNLOADED = "not_downloaded"  # the speech engine or the model is missing
+    UNSUPPORTED = "unsupported"  # no speech engine for this processor or Python version
     DOWNLOADING = "downloading"
     LOADING = "loading"  # switched on, the model is loading, microphone still off
     LISTENING = "listening"  # microphone on, on-device only
@@ -292,6 +292,14 @@ class RetentionDesign:
 
 
 @dataclass(frozen=True)
+class Download:
+    url: str
+    sha256: str
+    size: int  # exact, in bytes
+    module: str = ""  # for a source archive: the one file in it that is needed
+
+
+@dataclass(frozen=True)
 class WakeWordDesign:
     grammar: tuple[str, ...]  # passed to KaldiRecognizer as JSON list
     phrase: tuple[str, ...]  # tokens that must appear directly after each other
@@ -300,10 +308,9 @@ class WakeWordDesign:
     check_window_ms: int  # audio kept in memory for the second look
     max_word_gap_ms: int  # a longer hole before the last word hides another word
     model_name: str
-    model_url: str
-    model_sha256: str
-    model_size_mb: int  # shown in the consent dialog
-    vosk_version: str  # pinned in scripts/install-wakeword.sh
+    model: Download
+    engine: Mapping[str, tuple[Download, ...]]  # vosk_engine.abi() -> vosk and what it imports
+    vosk_version: str  # also pinned in scripts/install-wakeword.sh
     sample_rate: int
     chunk_ms: int  # appsink buffer size fed to Vosk
     cooldown_ms: int  # ignore detections this long after a conversation ended

@@ -36,7 +36,9 @@ PY="$DATA_HOME/nc-voice/venv/bin/python" # has vosk, if installed
 [[ -x "$PY" ]] || PY=/usr/bin/python3.12
 [[ -x "$PY" ]] || PY=/usr/bin/python3
 
-# Look up the real model before the user folders are replaced below.
+# Look up the real engine and model before the user folders are replaced below.
+ABI="$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("SOABI"))')"
+export NC_VOICE_VOSK_SITE="${NC_VOICE_VOSK_SITE:-$DATA_HOME/nc-voice/engine/$ABI}"
 export NC_VOICE_VOSK_MODEL="${NC_VOICE_VOSK_MODEL:-$DATA_HOME/nc-voice/models/vosk-model-small-en-us-0.15}"
 
 TMP="$(mktemp -d)"
