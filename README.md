@@ -10,7 +10,7 @@ You speak. It answers out loud. Then it listens again.
 
 > **NC Voice is a private project. It is not affiliated with or endorsed by Nextcloud GmbH.**
 
-**Status: version 0.2.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
+**Status: version 0.3.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
 So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
 
 ## What you need

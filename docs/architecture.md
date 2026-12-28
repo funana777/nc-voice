@@ -10,7 +10,7 @@ Inputs:
 
 Already written, and shared by every package: `src/nc_voice/types.py` (all shared
 dataclasses, enums, events, effects, exceptions and interfaces),
-`src/nc_voice/__init__.py` (`__version__ = "0.2.0"`), and `tests/conftest.py`
+`src/nc_voice/__init__.py` (`__version__ = "0.3.0"`), and `tests/conftest.py`
 (sys.path, isolated XDG dirs, skip markers). **Code against `types.py` exactly.**
 If a type is missing or wrong, ask the architect. Do not add a parallel definition.
 
@@ -141,7 +141,7 @@ with `dpkg -S`. `dbus-daemon` provides `dbus-run-session`.)
 - `scripts/run-tests.sh`: `cd "$REPO" && dbus-run-session -- xvfb-run -a /usr/bin/python3 -m pytest -q "$@"`.
   If the venv exists, use its python so the vosk tests can run.
 - `pyproject.toml`:
-  - `[project] name="nc-voice" version="0.2.0" requires-python=">=3.12" license="AGPL-3.0-or-later"`
+  - `[project] name="nc-voice" version="0.3.0" requires-python=">=3.12" license="AGPL-3.0-or-later"`
     with **no** `dependencies`. They come from apt; listing them would make pip try PyPI
     builds of PyGObject.
   - `[project.optional-dependencies] wakeword=["vosk==0.3.45"]`
@@ -1176,7 +1176,7 @@ def main(argv: list[str] | None = None) -> int
 
 - Options: `add_main_option("toggle")`, `("toggle-mute")`, `("background")`, `("version")`, `("debug")`.
   `--toggle-mute` without a running app prints "NC Voice is not running." and exits 0.
-  `--version` prints `nc-voice 0.2.0` and exits 0 in `do_handle_local_options` (returns 0).
+  `--version` prints `nc-voice 0.3.0` and exits 0 in `do_handle_local_options` (returns 0).
 - `do_startup`:
   - Call `hold()`.
   - Create the Worker, GLibScheduler, SettingsStore, Keyring, AccountManager, Ledger,
@@ -1490,7 +1490,7 @@ with `file_id`; Basic auth; `OCS-APIRequest`.
 | `tests/test_autostart.py` | WP4 | enable and disable are idempotent; Exec quoting with a space and `$`; the file passes `Gio.DesktopAppInfo.new_from_filename`. |
 | `tests/test_tray.py` | WP4 | marker `dbus`: a fake StatusNotifierWatcher in-process registers the item; the dbusmenu layout has the 5 items; `Event clicked` runs the callback; `Activate` passes the token; `set_state(MIC_ON)` emits NewStatus NeedsAttention and a NewIcon; the watcher restarts → re-registered; no watcher → no error. |
 | `tests/test_window.py` | WP4 | marker `gtk`: the observer methods update the stage title, the window title "(microphone on)" and the transcript bubbles; the confirmation bar appears and disappears; `win.confirm` is disabled outside CONFIRMING; Escape is bound to `win.stop`; close-request hides and stops. |
-| `tests/test_smoke_app.py` | WP4 | markers `gtk` + `dbus`: `python -m nc_voice --version` prints 0.2.0; `NC_VOICE_SMOKE=1 python -m nc_voice` exits 0 within 15 s and logs `SMOKE OK` (no account, so the login page shows); importing `nc_voice.app` without vosk installed works. |
+| `tests/test_smoke_app.py` | WP4 | markers `gtk` + `dbus`: `python -m nc_voice --version` prints 0.3.0; `NC_VOICE_SMOKE=1 python -m nc_voice` exits 0 within 15 s and logs `SMOKE OK` (no account, so the login page shows); importing `nc_voice.app` without vosk installed works. |
 | `tests/test_gst_smoke.py` | WP3 | marker `gst`: `audiotestsrc num-buffers=50 ! level ! wavenc ! filesink` and the earcon appsrc pipeline run to EOS on the main loop (a quick environment check). |
 | `tests/test_app.py` | WP4 | The wiring in `app.py` and the settings dialog, with fake audio, network, keyring and wake word. |
 | `tests/test_end_to_end.py` | Integration | Real controller, client, audio pipelines and cleanup against the fake server, with a test source as microphone: two turns that end with silence; stop in every stage; every missing server part; confirm, cancel and timeout; server failures; deletion after 48 h; and the complete app with the real wake word. In every step it asks GStreamer whether a microphone element is open, and fails if one is open outside LISTENING or during a sound. |
