@@ -36,6 +36,8 @@ Example data. The conversation is made up.
 **Status: version 0.3.0, early.** It works on a real Ubuntu desktop, with a real microphone and a real production server.
 So far, one person has tried it, on one computer. See [What has been tested](#what-has-been-tested).
 
+**Made with AI.** An AI assistant wrote almost all of the code and the texts. See [How AI was used](#how-ai-was-used).
+
 ## What you need
 
 - Ubuntu 24.04 or 26.04 with the normal GNOME desktop
@@ -410,6 +412,31 @@ So on another computer or server, you can still find problems that we did not se
 - Turning your speech into text on your computer (your server does that)
 - A Snap or Flatpak package
 - Other desktops than Ubuntu with GNOME
+
+## How AI was used
+
+- **Writing:** almost all of the code, the tests, the texts and the hero image were made with Claude Code, an AI coding tool.
+  A person decides what the app does, and tries it on a real computer.
+- **Checking:** automatic tests, and the tests by a person listed in [What has been tested](#what-has-been-tested).
+  No independent expert has reviewed the code or its security.
+- **Using the app:** the answers come from the AI model on your server. They can be wrong.
+  Read what an action will do before you confirm it.
+
+## Join in
+
+You are welcome here, also if you do not write code.
+
+- **Try it and tell us.** This helps most. Does it work on your computer, with your voice and your microphone?
+  [Not tested yet](#what-has-been-tested) shows what is still open.
+- **Report a problem or share an idea:** [open an issue](https://github.com/funana777/nc-voice/issues).
+  Everybody can read it, so leave out your server address and your name.
+- **Change the code or the texts:** for a small fix, open a pull request. For something bigger, open an issue first,
+  so that nobody does the work for nothing. Run the tests before you send it: see [For developers](#for-developers).
+- **Did you use AI for your change?** That is fine. Say so in the pull request, and check the result yourself first.
+- **Found a security problem?** Do not open an issue. [Report it privately](SECURITY.md).
+
+This is a personal project. An answer can take a while.
+Your contribution gets the same license as NC Voice: [AGPL-3.0-or-later](LICENSE).
 
 ## For developers
 
