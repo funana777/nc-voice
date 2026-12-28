@@ -307,8 +307,9 @@ remove() { # path
 print_leftovers() {
     local path found=0
     for path in "$CONFIG_HOME/nc-voice" "$STATE_HOME/nc-voice" "$CACHE_HOME/nc-voice" \
-        "$APP_DATA/models" "$APP_DATA/venv" "$CONFIG_HOME/autostart/$APP_ID.desktop"; do
-        if exists "$path"; then
+        "$APP_DATA/engine" "$APP_DATA/models" "$APP_DATA/venv" "$CONFIG_HOME/autostart/$APP_ID.desktop"; do
+        # A cancelled download may leave an empty folder.
+        if exists "$path" && ! { [[ -d "$path" ]] && [[ -z "$(ls -A -- "$path")" ]]; }; then
             ((found)) || echo "Kept (your data, or made by the app). Delete by hand if you want:"
             found=1
             printf '  %s\n' "$path"
@@ -370,10 +371,13 @@ do_uninstall() {
             rmdir --ignore-fail-on-non-empty -- "$path"
         fi
     done
-    # The app's own folder may have been made by install-wakeword.sh instead.
-    if [[ -d "$APP_DATA" && ! -L "$APP_DATA" ]]; then
-        rmdir --ignore-fail-on-non-empty -- "$APP_DATA"
-    fi
+    # The app's own folder may have been made by install-wakeword.sh instead. A cancelled
+    # download may have left empty folders in it.
+    for path in "$APP_DATA/engine" "$APP_DATA/models" "$APP_DATA"; do
+        if [[ -d "$path" && ! -L "$path" ]]; then
+            rmdir --ignore-fail-on-non-empty -- "$path"
+        fi
+    done
     echo "NC Voice is uninstalled."
     print_leftovers
 }

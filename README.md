@@ -146,32 +146,15 @@ The phrase is detected on your computer. Nothing is sent to your server before y
 While your screen is locked or has turned off by itself, the microphone is off.
 To listen longer: Ubuntu Settings > Power > **Screen Blank**.
 
-**1. Install one more system package.**
+**1. Switch it on.** Settings > **Listen for “Hey Nextcloud”**.
 
-```bash
-sudo apt install python3-venv
-```
+You should see: a question. The first time, it needs a download of about 49 MB.
 
-If it asks `[Y/n]`, press **Enter**.
-
-You should see: your normal prompt again, without `Abort.` or a line that starts with `E:`.
-
-**2. Install the wake-word support.**
-
-```bash
-~/nc-voice/scripts/install-wakeword.sh
-```
-
-You should see: `The wake-word support is installed.`
-
-**3. Restart NC Voice.** Top bar icon > **Quit**. Then start it again.
-
-**4. Switch it on.** Settings > **Listen for “Hey Nextcloud”**.
-It asks before it downloads the speech model (about 40 MB, from alphacephei.com). Click **Download**.
+**2. Click Download.** Wait until it has finished.
 
 You should see: a different icon in the top bar.
 
-**5. Say "Hey Nextcloud".**
+**3. Say "Hey Nextcloud".**
 
 You should see: the window opens and listens.
 
@@ -236,7 +219,7 @@ You should see: `NC Voice is installed.` Then quit NC Voice and start it again.
 **1. In NC Voice:** Settings > **Remove** the shortcut, switch off **Start at login**, and **Log Out**.
 Then top bar icon > **Quit**.
 
-**2. Did you install the wake word?** Remove it. If not, skip this step.
+**2. Did you ever run the script `install-wakeword.sh`?** Remove what it installed. If not, skip this step.
 
 ```bash
 ~/nc-voice/scripts/install-wakeword.sh --uninstall
@@ -251,7 +234,7 @@ You should see: a line that starts with `Removed`.
 ```
 
 You should see: `NC Voice is uninstalled.` It removes only what the installer created.
-It lists what it kept, for example your settings and the speech model.
+It lists what it kept, for example your settings and the download for "Hey Nextcloud".
 
 **4. Delete the folder** `nc-voice` in your home folder.
 
@@ -279,6 +262,7 @@ It lists what it kept, for example your settings and the speech model.
 | Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
 | The voice reads your language like English | The voice comes from your server. Ask your admin for a text to speech that speaks your language. |
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
+| "This computer is not supported" when you switch on "Hey Nextcloud" | See [Another processor or Python version](#another-processor-or-python-version). |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
 | "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. If the screen has turned off by itself, wake it up first. To keep it on longer: Ubuntu Settings > Power > **Screen Blank**. |
 | The microphone was unplugged | Plug it in again. The wake word comes back by itself within a minute. |
@@ -323,6 +307,29 @@ Then you need access to the project on GitHub. Press **Ctrl+C** first.
 
 Then go on with step 4 of [Install](#install).
 
+### Another processor or Python version
+
+The download for "Hey Nextcloud" is made for Ubuntu 24.04 (Python 3.12) with an Intel, AMD or 64-bit ARM processor.
+On another computer you can try this script. If you do not need the wake word, skip it.
+
+1. Install one more system package.
+
+   ```bash
+   sudo apt install python3-venv
+   ```
+
+2. Run the script.
+
+   ```bash
+   ~/nc-voice/scripts/install-wakeword.sh
+   ```
+
+   You should see: `The wake-word support is installed.`
+
+3. Quit NC Voice (top bar icon > **Quit**) and start it again. Then switch on "Hey Nextcloud".
+
+Did you use this script before? Then everything keeps working. You do not need to do anything.
+
 ## What has been tested
 
 **Tested by a person, on a real Ubuntu desktop and a real production server:**
@@ -349,6 +356,7 @@ Then go on with step 4 of [Install](#install).
 - Whole conversations, also with errors and interruptions
 - The microphone is on only while it should be
 - Recording and pause detection, with computer-made sound
+- The wake word, with a computer-made voice, also right after a real download
 - The install scripts, in a temporary home folder
 
 **Not tested yet:**
@@ -358,6 +366,7 @@ Then go on with step 4 of [Install](#install).
 - The top bar icon on a real Ubuntu desktop, after its fix
 - Nextcloud 36
 - A real screen reader
+- "Hey Nextcloud" on a computer with an ARM processor
 
 So on another computer or server, you can still find problems that we did not see.
 

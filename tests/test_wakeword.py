@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import array
 import dataclasses
+import errno
 import gc
 import hashlib
 import io
 import random
 import shutil
 import subprocess
+import sys
+import tarfile
 import threading
 import time
 import wave
@@ -21,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 gi = pytest.importorskip("gi")
 gi.require_version("Gst", "1.0")
@@ -28,10 +32,11 @@ gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
 
 from fakes import FakeScheduler  # noqa: E402
-from nc_voice import config, wakeword  # noqa: E402
-from nc_voice.types import ErrorKind, WakeWordStatus as S  # noqa: E402
+from nc_voice import config, vosk_engine, wakeword  # noqa: E402
+from nc_voice.types import Download, ErrorKind, WakeWordStatus as S  # noqa: E402
 from nc_voice.wakeword import (  # noqa: E402
-    ModelDownloader, WakeWordListener, WakeWordService, model_installed, model_path, phrase_detected,
+    Downloader, WakeWordListener, WakeWordService, engine_installed, engine_path, model_installed, model_path,
+    phrase_detected,
 )
 from nc_voice.worker import Worker  # noqa: E402
 
@@ -121,6 +126,28 @@ def test_model_installed(xdg_dirs):
 # -- download --------------------------------------------------------------
 
 
+NAME = config.WAKE_WORD.model_name
+MODEL = {f"{NAME}/am/final.mdl": bytes(300_000), f"{NAME}/conf/model.conf": b"--x=1"}
+# Like the real package: it imports a module that the system does not have.
+VOSK = b"""
+import only_ours, os, requests
+WHERE = os.path.dirname(__file__), only_ours.__file__, requests.__file__
+def SetLogLevel(level): pass
+class Model:
+    def __init__(self, path):
+        assert os.path.isfile(path + "/am/final.mdl")
+class KaldiRecognizer:
+    def __init__(self, model, rate, grammar=None): pass
+    def SetWords(self, on): pass
+    def AcceptWaveform(self, data): return False
+    def PartialResult(self): return '{"partial": ""}'
+    def FinalResult(self): return '{"text": ""}'
+"""
+# "requests" stands for a system module that must not be replaced.
+WHEEL = {"vosk/__init__.py": VOSK, "requests/__init__.py": b"raise ImportError('shadowed')"}
+CRASH = {"vosk/__init__.py": b"import os; os.abort()"}
+
+
 def make_zip(files: dict[str, bytes]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
@@ -129,26 +156,44 @@ def make_zip(files: dict[str, bytes]) -> bytes:
     return out.getvalue()
 
 
-NAME = config.WAKE_WORD.model_name
-GOOD = {f"{NAME}/am/final.mdl": bytes(300_000), f"{NAME}/conf/model.conf": b"--x=1"}
+def make_tar(files: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as t:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            t.addfile(info, io.BytesIO(content))
+    return out.getvalue()
+
+
+SDIST = {"ours-1/only_ours.py": b"", "ours-1/setup.py": b"raise SystemExit('never run')"}
 
 
 @pytest.fixture
 def serve():
-    """serve(body) -> design whose model_url points to a local server."""
+    """serve(...) -> (design whose downloads come from a local server, server).
+
+    server.paths lists the requests. ``status``, ``sha`` and ``before_end`` are about the model."""
     servers = []
 
-    def start(body: bytes, *, status=200, sha=None, before_end=None):
+    def start(*, wheel=None, sdist=None, model=None, status=200, sha=None, before_end=None):
+        bodies = {
+            "/vosk.whl": wheel or make_zip(WHEEL), "/ours.tar.gz": sdist or make_tar(SDIST),
+            "/m.zip": model if model is not None else make_zip(MODEL),
+        }
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                server.agents.append(self.headers["User-Agent"])
-                self.send_response(status)
+                server.paths.append(self.path)
+                server.agents.add(self.headers["User-Agent"])
+                body, is_model = bodies[self.path], self.path == "/m.zip"
+                self.send_response(status if is_model else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 try:
                     self.wfile.write(body[: len(body) // 2])
                     self.wfile.flush()
-                    if before_end is not None:
+                    if before_end is not None and is_model:
                         before_end.wait(5)
                     self.wfile.write(body[len(body) // 2:])
                 except OSError:
@@ -158,12 +203,18 @@ def serve():
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.agents = []
+        server.paths, server.agents = [], set()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
+
+        def item(path, **kw):
+            return Download(f"http://127.0.0.1:{server.server_port}{path}",
+                            hashlib.sha256(bodies[path]).hexdigest(), len(bodies[path]), **kw)
+
+        model_item = item("/m.zip")
         design = dataclasses.replace(
-            config.WAKE_WORD, model_url=f"http://127.0.0.1:{server.server_port}/m.zip",
-            model_sha256=sha or hashlib.sha256(body).hexdigest(),
+            config.WAKE_WORD, model=dataclasses.replace(model_item, sha256=sha or model_item.sha256),
+            engine={vosk_engine.abi(): (item("/vosk.whl"), item("/ours.tar.gz", module="ours-1/only_ours.py"))},
         )
         return design, server
 
@@ -180,10 +231,21 @@ def worker():
     w.shutdown()
 
 
-def download(worker, design):
+@pytest.fixture
+def no_vosk(monkeypatch):
+    """No vosk outside our folder, and none imported, also when the tests have the real one."""
+    real = wakeword.importlib.util.find_spec
+    monkeypatch.setattr(wakeword.importlib.util, "find_spec", lambda name: None if name == "vosk" else real(name))
+    for name in ("vosk", "only_ours"):
+        monkeypatch.setitem(sys.modules, name, None)
+        del sys.modules[name]
+
+
+def download(design):
     progress, done = [], []
     main = threading.main_thread()
-    ModelDownloader(worker, design).start(
+    Downloader(design).start(
+        True, True,
         lambda f: progress.append((f, threading.current_thread() is main)),
         lambda e: done.append(e),
     )
@@ -195,71 +257,150 @@ def download(worker, design):
 
 
 def nothing_left_behind() -> bool:
-    folder = config.models_dir()
-    return not folder.exists() or [p.name for p in folder.iterdir() if p.name != NAME] == []
+    """Only finished parts, if any, are in our folders."""
+    found = [*config.models_dir().glob("*"), *config.engine_dir().glob("*")]
+    return set(found) <= {model_path(), engine_path()}
 
 
-def test_download_installs_the_model(worker, serve):
-    design, server = serve(make_zip(GOOD))
-    error, progress = download(worker, design)
+def nothing_installed() -> bool:
+    """Not even an empty folder: the uninstall scripts would report it."""
+    return not config.models_dir().exists() and not config.engine_dir().exists()
+
+
+def test_download_installs_engine_and_model(serve):
+    design, server = serve()
+    error, progress = download(design)
     assert error is None
-    assert model_installed() and nothing_left_behind()
+    assert model_installed() and engine_installed() and nothing_left_behind()
     assert (model_path() / "am" / "final.mdl").stat().st_size == 300_000
+    assert (engine_path() / "only_ours.py").is_file()
+    assert config.engine_dir().stat().st_mode & 0o777 == 0o700
     assert progress == sorted(progress) and progress[-1] == 1.0
-    assert server.agents == [config.user_agent()]
+    assert server.paths == ["/vosk.whl", "/ours.tar.gz", "/m.zip"]
+    assert server.agents == {config.user_agent()}
 
 
-def test_download_replaces_an_incomplete_model_and_old_leftovers(worker, serve):
+def test_download_replaces_incomplete_parts(serve):
     install_fake_model()
     (model_path() / "am" / "final.mdl").unlink()
-    (config.models_dir() / ".extract-old").mkdir()
-    assert download(worker, serve(make_zip(GOOD))[0])[0] is None
-    assert model_installed() and nothing_left_behind()
+    (engine_path() / "vosk").mkdir(parents=True)
+    assert download(serve()[0])[0] is None
+    assert model_installed() and engine_installed() and nothing_left_behind()
 
 
-def test_wrong_checksum(worker, serve):
-    design, _ = serve(make_zip(GOOD), sha="0" * 64)
-    error, _ = download(worker, design)
-    assert (error.kind, error.message) == (ErrorKind.PROTOCOL, "Download damaged")
-    assert not model_path().exists() and nothing_left_behind()
+def test_leftovers_of_a_killed_app_are_removed_at_the_next_start():
+    for folder in (config.models_dir(), config.engine_dir()):
+        (folder / ".extract-old" / "content").mkdir(parents=True)
+    (config.models_dir() / ".download.zip").write_bytes(b"x")
+    install_fake_model()
+    WakeWordService(ManualRunner(), lambda: None)
+    assert nothing_left_behind() and model_installed()
 
 
-@pytest.mark.parametrize("name", ["../evil.txt", f"{NAME}/../../evil.txt", "/tmp/ncv-evil.txt", "..\\evil.txt"])
-def test_unsafe_paths_in_the_archive(worker, serve, xdg_dirs, name):
-    error, _ = download(worker, serve(make_zip({**GOOD, name: b"evil"}))[0])
+@pytest.mark.parametrize("change", [{"sha": "0" * 64}, {"model": b"no zip file"}, {"model": make_zip({"a/b": b""})},
+                                    {"wheel": b"no zip file"}, {"sdist": b"no archive"}])
+def test_damaged_download(serve, change):
+    error, _ = download(serve(**change)[0])
+    assert (error.kind, error.message) == (ErrorKind.PROTOCOL, "The download was damaged. Please try again.")
+    assert nothing_installed()
+
+
+def test_more_bytes_than_expected(serve):
+    design, _ = serve()
+    design = dataclasses.replace(design, model=dataclasses.replace(design.model, size=1000))
+    assert download(design)[0].kind is ErrorKind.PROTOCOL
+    assert nothing_installed()
+
+
+UNSAFE = ["../evil.txt", f"{NAME}/../../evil.txt", "/tmp/ncv-evil.txt"]
+
+
+@pytest.mark.parametrize(("part", "name"), [
+    *((part, name) for part in ("model", "wheel") for name in [*UNSAFE, "..\\evil.txt"]),
+    ("sdist", "../evil.txt"), ("sdist", "ours-1/../../evil.txt"),
+])
+def test_unsafe_paths_in_an_archive(serve, xdg_dirs, part, name):
+    make, files = {"model": (make_zip, MODEL), "wheel": (make_zip, WHEEL), "sdist": (make_tar, SDIST)}[part]
+    error, _ = download(serve(**{part: make({**files, name: b"evil"})})[0])
     assert error.kind is ErrorKind.PROTOCOL
-    assert not model_path().exists() and nothing_left_behind()
+    assert nothing_installed()
     assert not list(xdg_dirs["XDG_DATA_HOME"].rglob("*evil*")) and not Path("/tmp/ncv-evil.txt").exists()
 
 
-@pytest.mark.parametrize("body", [b"this is not a zip file", make_zip({"other/readme": b"x"})])
-def test_archive_without_a_model(worker, serve, body):
-    error, _ = download(worker, serve(body)[0])
-    assert error.kind is ErrorKind.PROTOCOL
-    assert not model_path().exists() and nothing_left_behind()
+def test_http_error_and_no_connection(serve):
+    design, _ = serve(status=404)
+    assert download(design)[0].kind is ErrorKind.NETWORK
+    dead = dataclasses.replace(design, model=dataclasses.replace(design.model, url="http://127.0.0.1:1/m.zip"))
+    error = download(dead)[0]
+    assert error.kind is ErrorKind.NETWORK and "internet" in error.message
+    assert nothing_installed()
 
 
-def test_http_error_and_no_connection(worker, serve):
-    design, server = serve(b"", status=404)
-    assert download(worker, design)[0].kind is ErrorKind.NETWORK
-    dead = dataclasses.replace(design, model_url="http://127.0.0.1:1/m.zip")
-    assert download(worker, dead)[0].kind is ErrorKind.NETWORK
-    assert nothing_left_behind()
+def test_full_disk(serve, monkeypatch):
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    design, _ = serve()
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.ZipFile, "extract", full)
+        assert "disk is full" in download(design)[0].message
+    assert nothing_installed()
+    assert download(design)[0] is None  # a new try works
 
 
-def test_cancel(worker, serve):
+@pytest.mark.parametrize("wheel", [CRASH, {"vosk/__init__.py": b"import missing_module"}])
+def test_engine_that_does_not_work_is_not_installed(serve, wheel):
+    """A crash ends only the child process: this test process goes on."""
+    error, _ = download(serve(wheel=make_zip(wheel))[0])
+    assert error.message == "The speech engine does not work on this computer."
+    assert nothing_installed()
+
+
+def test_cancel_and_start_again(worker, serve):
     gate = threading.Event()
-    design, server = serve(make_zip(GOOD), before_end=gate)
-    downloader, done = ModelDownloader(worker, design), []
-    downloader.start(lambda f: None, done.append)
+    design, server = serve(before_end=gate)
+    downloader, done = Downloader(design), []
+    downloader.start(True, True, lambda f: None, done.append)
     with pytest.raises(RuntimeError):
-        downloader.start(lambda f: None, done.append)
-    assert wait_until(lambda: server.agents)
+        downloader.start(True, True, lambda f: None, done.append)
+    assert wait_until(lambda: "/m.zip" in server.paths)
+    downloader.cancel()  # while the server is silent: the user does not wait for it
+    assert len(done) == 1 and "cancelled" in done[0].message and not downloader.running
+    assert nothing_installed()  # at once: when the app quits, nothing waits for the worker
+    downloader.start(True, True, lambda f: None, done.append)
+    gate.set()
+    assert wait_until(lambda: len(done) == 2 and nothing_left_behind())
+    spin(50)
+    assert done[1:] == [None] and model_installed() and engine_installed()
+
+
+def test_cancelled_download_leaves_nothing(serve):
+    gate = threading.Event()
+    design, server = serve(before_end=gate)
+    downloader = Downloader(design)
+    downloader.start(True, True, lambda f: None, lambda e: None)
+    assert wait_until(lambda: "/m.zip" in server.paths)
     downloader.cancel()
     gate.set()
-    assert wait_until(lambda: done)
-    assert done[0] is not None and "cancelled" in done[0].message
-    assert not downloader.running and not model_path().exists() and nothing_left_behind()
+    assert wait_until(nothing_installed)
+
+
+# -- the pinned files -------------------------------------------------------
+
+
+def test_every_download_is_pinned():
+    design = config.WAKE_WORD
+    assert {"cpython-312-x86_64-linux-gnu", "cpython-312-aarch64-linux-gnu"} <= set(design.engine)
+    for abi, engine in design.engine.items():
+        python, machine = abi.split("-")[1:3]
+        names = [item.url.rsplit("/", 1)[1] for item in engine]
+        assert [name.split("-")[0] for name in names] == ["vosk", "cffi", "tqdm", "srt"]
+        assert names[0].startswith(f"vosk-{design.vosk_version}-") and names[0].endswith(f"{machine}.whl")
+        assert f"-cp{python}-" in names[1] and names[1].endswith(f"{machine}.whl")
+        assert all(item.url.startswith("https://files.pythonhosted.org/packages/") for item in engine)
+    for item in (design.model, *(item for engine in design.engine.values() for item in engine)):
+        assert len(item.sha256) == 64 and set(item.sha256) <= set("0123456789abcdef") and item.size > 0
+        assert item.url.startswith("https://") and bool(item.module) == item.url.endswith(".tar.gz")
 
 
 # -- service (fake Vosk) ---------------------------------------------------
@@ -311,6 +452,7 @@ def fake_vosk(monkeypatch):
                         lambda name: fake.module if name == "vosk" else real_import(name))
     monkeypatch.setattr(wakeword.importlib.util, "find_spec",
                         lambda name: object() if name == "vosk" else real_find(name))
+    monkeypatch.setattr(vosk_engine, "check", lambda *_args: None)
     install_fake_model()
     return fake
 
@@ -327,22 +469,72 @@ def mic(s):
     return s._listener._pipeline.iterate_sources().next()[1] if s._listener is not None else None
 
 
-def test_enable_without_vosk(monkeypatch):
-    monkeypatch.setattr(wakeword.importlib.util, "find_spec", lambda name: None)
-    s, _, seen = service(ManualRunner())
-    assert s.enable() is S.NO_VOSK
-    assert seen == [S.NO_VOSK]
+def test_enable_without_vosk_downloads_nothing(no_vosk):
+    runner = ManualRunner()
+    s, _, seen = service(runner)
+    assert s.enable() is S.NOT_DOWNLOADED
+    assert seen == [S.NOT_DOWNLOADED] and runner.jobs == []
+    assert list(s.missing()) == ["speech engine", "speech model"]
+
+
+def test_enable_on_another_kind_of_computer(no_vosk, monkeypatch):
+    monkeypatch.setattr(vosk_engine, "abi", lambda: "cpython-399-riscv64-linux-gnu")
+    s, _, _ = service(ManualRunner())
+    assert s.enable() is S.UNSUPPORTED
+
+
+@pytest.mark.parametrize("content", ["raise ImportError('broken')", "import os; os.abort()"])
+def test_a_broken_installed_vosk_does_not_count(monkeypatch, tmp_path, content):
+    (tmp_path / "vosk.py").write_text(content)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "vosk", raising=False)
+    install_fake_model()
+    s, _, _ = service(ManualRunner())
+    assert s.enable() is S.NOT_DOWNLOADED and list(s.missing()) == ["speech engine"]
+
+
+def test_an_installed_vosk_is_not_downloaded_again(monkeypatch, tmp_path):
+    """For example from scripts/install-wakeword.sh."""
+    (tmp_path / "vosk.py").write_text(VOSK.decode().replace("only_ours, ", "").replace(", only_ours.__file__", ""))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "vosk", raising=False)
+    runner = ManualRunner()
+    s, _, _ = service(runner)
+    assert s.enable() is S.NOT_DOWNLOADED and list(s.missing()) == ["speech model"]
+    install_fake_model()
+    assert s.enable() is S.LOADING
+    runner.run()
+    assert s.status is S.LISTENING
+    s.disable()
+    del sys.modules["vosk"]
+
+
+def test_engine_that_starts_to_crash_does_not_end_the_app(no_vosk, serve, worker):
+    """For example a file that was damaged later. Switching on again offers a new download."""
+    install_fake_model()
+    (engine_path() / "vosk").mkdir(parents=True)
+    (engine_path() / "vosk" / "__init__.py").write_bytes(CRASH["vosk/__init__.py"])
+    s = WakeWordService(worker, lambda: None, design=serve()[0], source_desc=LIVE_SILENCE)
+    assert s.enable() is S.LOADING
+    assert wait_until(lambda: s.status is not S.LOADING)
+    assert s.status is S.NOT_DOWNLOADED and list(s.missing()) == ["speech engine"]
+    done = []
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: done) and done == [None]
+    s.enable()
+    assert wait_until(lambda: s.status is S.LISTENING)
+    s.disable()
 
 
 def test_enable_without_model_downloads_nothing(fake_vosk):
     shutil.rmtree(model_path())
     runner = ManualRunner()
     s, _, _ = service(runner)
-    assert s.enable() is S.NO_MODEL
+    assert s.enable() is S.NOT_DOWNLOADED and list(s.missing()) == ["speech model"]
     assert runner.jobs == []
     s.pause()
     s.resume()
-    assert s.status is S.NO_MODEL and mic(s) is None
+    assert s.status is S.NOT_DOWNLOADED and mic(s) is None
 
 
 @pytest.mark.gst
@@ -564,28 +756,176 @@ def test_stopped_listeners_are_freed(fake_vosk):
     assert watched() is None
 
 
-def test_download_through_the_service(fake_vosk, worker, serve):
-    shutil.rmtree(model_path())
-    design, _ = serve(make_zip(GOOD))
+def test_download_through_the_service(no_vosk, worker, serve):
+    """From nothing to listening, in one go and without a restart."""
+    before = list(sys.path)
+    design, server = serve()
     s = WakeWordService(worker, lambda: None, design=design, source_desc=LIVE_SILENCE)
     seen, done = [], []
     s.connect_status(seen.append)
-    assert s.enable() is S.NO_MODEL
-    s.download_model(lambda f: None, done.append)
+    assert s.enable() is S.NOT_DOWNLOADED
+    s.download(lambda f: None, done.append)
     assert s.enable() is S.DOWNLOADING
     assert wait_until(lambda: done)
-    assert done == [None] and seen == [S.NO_MODEL, S.DOWNLOADING, S.OFF]
+    assert done == [None] and seen == [S.NOT_DOWNLOADED, S.DOWNLOADING, S.OFF]
+    s.enable()
+    assert wait_until(lambda: s.status is S.LISTENING)
+    s.disable()
+    # Our folder has a "requests" too, but the one of the system stays in use.
+    ours, helper, system = sys.modules["vosk"].WHERE
+    assert ours == str(engine_path() / "vosk") and helper == str(engine_path() / "only_ours.py")
+    assert system == requests.__file__ and sys.path == before
+
+    # The next start of the app downloads nothing.
+    count = len(server.paths)
+    again = WakeWordService(worker, lambda: None, design=design, source_desc=LIVE_SILENCE)
+    assert again.missing() == {} and again.enable() is S.LOADING
+    assert wait_until(lambda: again.status is S.LISTENING)
+    again.disable()
+    assert len(server.paths) == count
+
+
+def test_only_the_missing_part_is_downloaded(no_vosk, worker, serve):
+    install_fake_model()
+    design, server = serve()
+    s, done = WakeWordService(worker, lambda: None, design=design), []
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: done)
+    assert done == [None] and server.paths == ["/vosk.whl", "/ours.tar.gz"] and s.missing() == {}
+
+
+def test_cancel_through_the_service(no_vosk, worker, serve):
+    gate = threading.Event()
+    s, done = WakeWordService(worker, lambda: None, design=serve(before_end=gate)[0]), []
+    s.download(lambda f: None, done.append)
+    s.disable()
+    assert len(done) == 1 and "cancelled" in done[0].message and s.status is S.OFF
+    gate.set()
+    assert wait_until(nothing_installed)
+
+
+def test_failed_download_through_the_service(no_vosk, worker, serve):
+    design, _ = serve(sha="0" * 64)
+    s, done = WakeWordService(worker, lambda: None, design=design), []
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: done)
+    assert done[0].kind is ErrorKind.PROTOCOL and s.status is S.NOT_DOWNLOADED
+
+
+# -- damaged parts ---------------------------------------------------------
+
+
+def picky_wheel(damage: str) -> dict[str, bytes]:
+    """An engine that cannot open the model of install_fake_model(), only the downloaded one."""
+    check = f"""        if open(path + "/am/final.mdl", "rb").read() == b"x":
+            {damage}
+"""
+    return {**WHEEL, "vosk/__init__.py": VOSK.replace(b"class KaldiRecognizer", check.encode() + b"class KaldiRecognizer")}
+
+
+@pytest.mark.parametrize("damage", ["os.abort()", "raise Exception('Failed to create a model')"])
+@pytest.mark.parametrize("engine_there", [True, False])
+def test_a_damaged_model_is_replaced_and_the_engine_is_kept(no_vosk, worker, serve, damage, engine_there):
+    wheel = picky_wheel(damage)
+    design, server = serve(wheel=make_zip(wheel))
+    s, done = WakeWordService(worker, lambda: None, design=design, source_desc=LIVE_SILENCE), []
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: done) and done == [None]
+    install_fake_model()  # overwrites the good files
+    server.paths.clear()
+    if not engine_there:
+        shutil.rmtree(engine_path())
+        assert s.enable() is S.NOT_DOWNLOADED and list(s.missing()) == ["speech engine"]
+        s.download(lambda f: None, done.append)
+        assert wait_until(lambda: len(done) == 2)
+        assert done[1] is None and engine_installed()  # the engine works: it stays
+        assert server.paths == ["/vosk.whl", "/ours.tar.gz"]
+        server.paths.clear()
+    assert s.enable() is S.LOADING
+    assert wait_until(lambda: s.status is not S.LOADING)
+    assert s.status is S.NOT_DOWNLOADED and list(s.missing()) == ["speech model"]
+    assert s.enable() is S.NOT_DOWNLOADED  # the damage is remembered
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: done[-1] is None and s.status is S.OFF)
+    assert server.paths == ["/m.zip"] and s.missing() == {}
     s.enable()
     assert wait_until(lambda: s.status is S.LISTENING)
     s.disable()
 
 
-def test_failed_download_through_the_service(worker, serve):
-    design, _ = serve(make_zip(GOOD), sha="0" * 64)
-    s, done = WakeWordService(worker, lambda: None, design=design), []
-    s.download_model(lambda f: None, done.append)
+def test_an_engine_that_fails_with_a_fresh_model_is_downloaded_again(no_vosk, worker, serve):
+    """It can still be imported, so at first the model looks damaged."""
+    install_fake_model()
+    (engine_path() / "vosk").mkdir(parents=True)
+    (engine_path() / "vosk" / "__init__.py").write_bytes(
+        VOSK.replace(b"import only_ours, ", b"import ").replace(b"only_ours.__file__, ", b"")
+        .replace(b"assert os", b"os.abort() or os"))
+    design, server = serve()
+    s, done = WakeWordService(worker, lambda: None, design=design, source_desc=LIVE_SILENCE), []
+    s.enable()
+    assert wait_until(lambda: s.status is S.NOT_DOWNLOADED)
+    assert list(s.missing()) == ["speech model"]
+    s.download(lambda f: None, done.append)
     assert wait_until(lambda: done)
-    assert done[0].kind is ErrorKind.PROTOCOL and s.status is S.NO_MODEL
+    assert "speech engine is damaged" in done[0].message
+    assert list(s.missing()) == ["speech engine"] and model_installed()  # not the model once more
+    s.download(lambda f: None, done.append)
+    assert wait_until(lambda: len(done) == 2) and done[1] is None
+    s.enable()
+    assert wait_until(lambda: s.status is S.LISTENING)
+    s.disable()
+
+
+# -- cancel at a bad moment ------------------------------------------------
+
+
+def test_cancel_during_the_final_move_leaves_whole_parts(no_vosk, worker, serve, monkeypatch):
+    s, done = WakeWordService(worker, lambda: None, design=serve()[0]), []
+    moving, cancelled, real_rename = threading.Event(), threading.Event(), Path.rename
+
+    def slow_rename(path, target):
+        if target == engine_path():
+            moving.set()
+            cancelled.wait(0.5)  # time for a cancel that does not wait for the move
+        return real_rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", slow_rename)
+    s.download(lambda f: None, done.append)
+    assert wait_until(moving.is_set)
+    s.disable()
+    cancelled.set()
+    assert wait_until(nothing_left_behind)
+    assert len(done) == 1 and "cancelled" in done[0].message
+    assert model_installed() and engine_installed() and s.missing() == {}
+    for name, content in MODEL.items():
+        assert (config.models_dir() / name).read_bytes() == content
+
+
+def test_cancelled_tries_on_a_hanging_network_do_not_block_the_next_one(no_vosk, worker, serve, monkeypatch):
+    network_is_back, waiting, real_get = threading.Event(), [], requests.get
+
+    def hang(*_args, **_kw):
+        waiting.append(1)
+        network_is_back.wait(20)
+        raise requests.ConnectionError("timed out")
+
+    s, done = WakeWordService(worker, lambda: None, design=serve()[0]), []
+    monkeypatch.setattr(requests, "get", hang)
+    for count in range(1, 6):
+        s.download(lambda f: None, done.append)
+        assert wait_until(lambda: len(waiting) == count, 3)
+        s.disable()
+    try:
+        monkeypatch.setattr(requests, "get", real_get)
+        s.download(lambda f: None, done.append)
+        assert wait_until(lambda: len(done) == 6, 5) and done[-1] is None
+        jobs = []
+        worker.submit(lambda: None, jobs.append, jobs.append)  # the rest of the app goes on too
+        assert wait_until(lambda: jobs, 3)
+    finally:
+        network_is_back.set()
+    assert wait_until(nothing_left_behind)
+    assert model_installed() and engine_installed()
 
 
 # -- the real model --------------------------------------------------------

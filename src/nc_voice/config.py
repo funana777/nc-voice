@@ -17,6 +17,7 @@ from .types import (
     AppError,
     AudioFormat,
     ConversationDesign,
+    Download,
     Earcon,
     EarconDesign,
     EarconSpec,
@@ -171,6 +172,23 @@ RETENTION = RetentionDesign(
 # Wake word, hotkey
 # ---------------------------------------------------------------------------
 
+# What "import vosk" needs, apart from requests, which the app has already. "srt" is
+# published only as a source archive. After a change here, download everything once for real.
+_PYPI = "https://files.pythonhosted.org/packages/"
+_TQDM_AND_SRT = (
+    Download(
+        _PYPI + "62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
+        "5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e",
+        80_326,
+    ),
+    Download(
+        _PYPI + "66/b7/4a1bc231e0681ebf339337b0cd05b91dc6a0d701fa852bb812e244b7a030/srt-3.5.3.tar.gz",
+        "4884315043a4f0740fd1f878ed6caa376ac06d70e135f306a6dc44632eed0cc0",
+        28_296,
+        module="srt-3.5.3/srt.py",
+    ),
+)
+
 WAKE_WORD = WakeWordDesign(
     grammar=("hey next cloud", "[unk]"),
     phrase=("hey", "next", "cloud"),
@@ -184,9 +202,43 @@ WAKE_WORD = WakeWordDesign(
     check_window_ms=3_000,
     max_word_gap_ms=200,
     model_name="vosk-model-small-en-us-0.15",
-    model_url="https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
-    model_sha256="30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
-    model_size_mb=40,
+    model=Download(
+        "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+        "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
+        41_205_931,
+    ),
+    engine={
+        "cpython-312-x86_64-linux-gnu": (
+            Download(
+                _PYPI + "fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/"
+                "vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl",
+                "25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f",
+                7_173_758,
+            ),
+            Download(
+                _PYPI + "b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/"
+                "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+                "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
+                221_822,
+            ),
+            *_TQDM_AND_SRT,
+        ),
+        "cpython-312-aarch64-linux-gnu": (
+            Download(
+                _PYPI + "a4/23/3130a69fa0bf4f5566a52e415c18cd854bf561547bb6505666a6eb1bb625/"
+                "vosk-0.3.45-py3-none-manylinux2014_aarch64.whl",
+                "54efb47dd890e544e9e20f0316413acec7f8680d04ec095c6140ab4e70262704",
+                2_368_543,
+            ),
+            Download(
+                _PYPI + "44/de/f98430906df1545ffde0d543dd124a7a439bc2cd32b36b9c53f805df7333/"
+                "cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+                "68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890",
+                222_389,
+            ),
+            *_TQDM_AND_SRT,
+        ),
+    },
     vosk_version="0.3.45",
     sample_rate=16_000,
     chunk_ms=100,
@@ -364,6 +416,11 @@ def phrases_dir() -> Path:
 def models_dir() -> Path:
     """Wake-word models (not created)."""
     return user_data_dir() / "models"
+
+
+def engine_dir() -> Path:
+    """Downloaded speech engines, one folder per Python version and processor (not created)."""
+    return user_data_dir() / "engine"
 
 
 def venv_dir() -> Path:

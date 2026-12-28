@@ -53,11 +53,12 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   as if the hotkey was pressed. While wake-word listening is on, the app shows a
   clear microphone indicator (tray icon state and the window when open). Wake-word
   listening pauses during a conversation and resumes after it. The hotkey always
-  works. Vosk is the only runtime dependency that is not an Ubuntu apt package: it
-  is optional (pip install vosk); the model (vosk-model-small-en-us-0.15, ~40 MB)
-  is downloaded on first enable, with the user's consent, into
-  GLib.get_user_data_dir()/nc-voice/models/. If Vosk or the model is missing, the
-  switch explains what to install instead of failing. With the switch off (the
+  works. Vosk is the only runtime dependency that is not an Ubuntu apt package.
+  Vosk and the model (vosk-model-small-en-us-0.15) are downloaded together on first
+  enable (about 49 MB), after one question, into engine/ and models/ in
+  GLib.get_user_data_dir()/nc-voice/. No Terminal, no password and no restart. If
+  the download fails or is cancelled, the switch goes back to off and says why. On a
+  computer without a matching download it says so. With the switch off (the
   default), the microphone is on only during a conversation.
 - **One design.** The behaviour (sounds, stages, silence timeout, way to stop)
   should be easy to share with the Apple client later. Keep these values in one
@@ -83,9 +84,9 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   24.04 ships as apt packages; no pip-only dependencies at runtime,
   except the optional Vosk package for the wake word. Everything else must work
   without Vosk installed (import it lazily).
-- Ubuntu 24.04 blocks `pip install` into the system Python (PEP 668). Vosk needs
-  a virtual environment created with `--system-site-packages`; the run/install
-  script must handle this.
+- Ubuntu 24.04 blocks `pip install` into the system Python (PEP 668). So the app
+  unpacks Vosk into its own folder. A virtual environment made earlier by
+  `scripts/install-wakeword.sh` keeps working.
 - Wake-word tests need Vosk and the model (NC_VOICE_VOSK_SITE, NC_VOICE_VOSK_MODEL)
   and espeak-ng for synthetic speech. They skip when these are absent.
 - Target: Ubuntu 24.04 with GNOME 46, Wayland and X11.

@@ -50,7 +50,7 @@ from .types import (  # noqa: E402
     WakeWordStatus,
 )
 from .ui.a11y import screen_reader_on  # noqa: E402
-from .ui.preferences import PreferencesDeps, PreferencesDialog  # noqa: E402
+from .ui.preferences import PreferencesDeps, PreferencesDialog, wake_word_text  # noqa: E402
 from .ui.window import ConversationWindow  # noqa: E402
 from .wakeword import WakeWordService  # noqa: E402
 from .worker import GLibScheduler, Worker  # noqa: E402
@@ -60,6 +60,7 @@ log = logging.getLogger(__name__)
 _ITEM_TOGGLE = 1
 _NOTIFICATION_ID = "wake-word"
 _CONFIRM_NOTIFICATION_ID = "confirm"
+_WAKE_WORD_OFF_NOTIFICATION_ID = "wake-word-off"
 _EXIT_GRACE_S = 2.0
 _KEYRING_GRACE_MS = 2_000
 # A stopped conversation job can wait up to two minutes for a slow upload. With this many
@@ -479,6 +480,24 @@ class NCVoiceApp(Adw.Application):
         self._window.set_wake_word_status(status)
         self._update_tray()
         self._update_notification()
+        unusable = status in (WakeWordStatus.NOT_DOWNLOADED, WakeWordStatus.UNSUPPORTED)
+        if unusable and self._settings.load().wake_word_enabled:
+            # The switch must not say "on" when nothing can listen.
+            self._settings.update(wake_word_enabled=False)
+            if self._preferences is None or not self._preferences.get_mapped():
+                self._wake_word_failed(wake_word_text(self._wake_word))
+        elif status is WakeWordStatus.LISTENING:
+            self.withdraw_notification(_WAKE_WORD_OFF_NOTIFICATION_ID)
+
+    def _wake_word_failed(self, reason: str) -> None:
+        """It is switched off now, but not by the user, and Settings are not open to show it."""
+        if self._quitting:
+            return
+        notification = Gio.Notification.new("“Hey Nextcloud” is switched off")
+        notification.set_body(reason)
+        notification.set_default_action("app.show")
+        notification.add_button("Settings", "app.preferences")
+        self.send_notification(_WAKE_WORD_OFF_NOTIFICATION_ID, notification)
 
     def _update_tray(self) -> None:
         if self._tray is not None:
@@ -532,8 +551,10 @@ class NCVoiceApp(Adw.Application):
                 launcher_command=launcher_command(),
                 enable_wake_word=self._enable_wake_word,
                 on_shortcut_changed=self._shortcut_changed,
+                on_wake_word_failed=self._wake_word_failed,
                 on_phrases_changed=self._update_phrases,
             ))
+        self.withdraw_notification(_WAKE_WORD_OFF_NOTIFICATION_ID)  # the switch shows it
         self._preferences.refresh()
         if self._window.get_visible_dialog() is None:
             self._preferences.present(self._window)

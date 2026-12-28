@@ -36,7 +36,7 @@ checked against code or by experiment.
 | D10 | Answer audio format | The contract says it depends on the provider (§9). | Save the bytes with an extension derived from the sniffed `Content-Type` and play them with `playbin`, which detects the format itself. | — |
 | D11 | Mic source | — | `pulsesrc` (with `media.role=phone`, client name "NC Voice"); fall back to `autoaudiosrc`. | Audio research §1. On Ubuntu noble `pulsesrc` is in gstreamer1.0-plugins-good (checked with `dpkg -S` in this container). |
 | D12 | Trash bin | WebDAV DELETE moves files to the trash when files_trashbin is enabled. | **Replaced by F2:** every DELETE asks the server to skip the trash bin. | Recordings are really gone after 48 h. |
-| D13 | Wake word | Requirements: optional "Hey Nextcloud", off by default, using Vosk. | `wakeword.py` (WP3). The grammar is `["hey next cloud", "[unk]"]`. It triggers only on the tokens `hey next cloud` in a row. A final result comes 660–980 ms after the phrase, and this grammar alone also accepts many similar sentences. So when a **partial** result has shown the phrase for a moment, the last 3 s are decoded again with a grammar that also knows common neighbour words, and only that second look decides (section 4.10). Checked with the first grammar: "hey next cloud" matched; "next cloud [unk]", "hey next [unk]" and "[unk]" did not. The model zip has sha256 `30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498` (computed from the copy on the build machine; that it is byte-identical to the download URL is UNVERIFIED). | — |
+| D13 | Wake word | Requirements: optional "Hey Nextcloud", off by default, using Vosk. | `wakeword.py` (WP3). The grammar is `["hey next cloud", "[unk]"]`. It triggers only on the tokens `hey next cloud` in a row. A final result comes 660–980 ms after the phrase, and this grammar alone also accepts many similar sentences. So when a **partial** result has shown the phrase for a moment, the last 3 s are decoded again with a grammar that also knows common neighbour words, and only that second look decides (section 4.10). Checked with the first grammar: "hey next cloud" matched; "next cloud [unk]", "hey next [unk]" and "[unk]" did not. The model zip has sha256 `30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498` (checked against the download URL). | — |
 | D14 | appsink/appsrc without GstApp typelib | The `GstApp` typelib (gir1.2-gst-plugins-base-1.0) is not installed in the container and is not in the apt list. | Use action signals only: `appsrc.emit("push-buffer", buf)`, `appsink.emit("pull-sample")` in a `new-sample` handler. | Checked in this container: appsink with `emit-signals=true` delivered 20 buffers through `emit("pull-sample")`, on a streaming thread (`Dummy-1`). |
 
 ---
@@ -55,7 +55,7 @@ nc-voice/
 ├── scripts/
 │   ├── nc-voice                    launcher (bash)                        (WP5)
 │   ├── install.sh                  user-local install / --uninstall      (WP5)
-│   ├── install-wakeword.sh         venv --system-site-packages + vosk    (WP5)
+│   ├── install-wakeword.sh         only where the app has no download: venv + vosk (WP5)
 │   └── run-tests.sh                dbus-run-session + xvfb-run + pytest  (WP5)
 ├── data/                                                                  (WP4)
 │   ├── io.github.funana777.NCVoice.desktop
@@ -80,7 +80,8 @@ nc-voice/
 │   ├── api.py               Nextcloud HTTP client (Assistant+WebDAV) (WP2)
 │   ├── account.py           Login Flow v2, keyring, logout           (WP2)
 │   ├── audio.py             VAD, recorder, player, earcons           (WP3)
-│   ├── wakeword.py          Vosk wake word + model download          (WP3)
+│   ├── wakeword.py          Vosk wake word + download                (WP3)
+│   ├── vosk_engine.py       import vosk; try it in a child process
 │   ├── tray.py              StatusNotifierItem + dbusmenu (Gio)      (WP4)
 │   ├── hotkey.py            GNOME custom shortcut                    (WP4)
 │   ├── autostart.py         ~/.config/autostart entry                (WP4)
@@ -103,7 +104,7 @@ apt line for the README (all Ubuntu 24.04 packages):
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gir1.2-secret-1 \
   python3-requests gnome-keyring
-# only for the optional wake word:   sudo apt install python3-venv
+# only for scripts/install-wakeword.sh: sudo apt install python3-venv
 # only for running the tests:        sudo apt install python3-pytest xvfb dbus-daemon espeak-ng
 ```
 
@@ -128,7 +129,8 @@ with `dpkg -S`. `dbus-daemon` provides `dbus-run-session`.)
   - Prints the apt line if `python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); gi.require_version("Gst","1.0"); gi.require_version("Secret","1"); import requests'` fails.
   - `--uninstall` reverses everything. It does not delete settings, the keyring entry or
     models; it prints where they are.
-- `scripts/install-wakeword.sh` runs
+- `scripts/install-wakeword.sh` is only for computers without a download in the app (F18), and
+  for people who used it earlier. It runs
   `python3 -m venv --system-site-packages "$VENV"` (the same path the launcher checks),
   then `"$VENV/bin/pip" install "vosk==0.3.45"`, then checks that
   `"$VENV/bin/python" -c "import gi, vosk"` works. This handles PEP 668: nothing is
@@ -164,7 +166,8 @@ controller -> types, config, conversation, cleanup   + gi: none (GLib only via i
 api        -> types, config, plaintext    + requests  (no gi)
 account    -> types, config, api, settings + gi: GLib, Secret   (no Gtk)
 audio      -> types, config    + gi: GLib, Gst
-wakeword   -> types, config, worker (default scheduler)    + gi: GLib, Gst; requests; vosk (lazy, inside functions)
+vosk_engine -> (nothing)                             (stdlib only; also runs as a script; vosk lazy, inside functions)
+wakeword   -> types, config, vosk_engine, worker (default scheduler)    + gi: GLib, Gst; requests
 hotkey     -> config           + gi: Gio, Gtk (accelerator_parse only)
 autostart  -> config           + gi: GLib, Gio
 screenlock -> (nothing)        + gi: Gio, GLib
@@ -193,7 +196,8 @@ non-UI module importing `Gtk`/`Adw` (`hotkey` may import Gtk only for
    thread_name_prefix="ncv-worker")` and delivers `on_done(result)` /
    `on_error(exc)` with `GLib.idle_add` on the main thread. The controller has its own
    Worker with 16 threads: a stopped job can wait up to two minutes for a slow upload, and
-   must not block the next conversation. The phrases have a Worker with one thread, so a server
+   must not block the next conversation. Each wake-word download has a Worker of its own,
+   for the same reason. The phrases have a Worker with one thread, so a server
    that does not answer never delays login or the removal of the app password.
 3. **GStreamer**: bus messages are read with `bus.add_signal_watch()`, called on the main
    thread, so handlers run on the main thread. Never use `bus.set_sync_handler` for logic.
@@ -290,9 +294,10 @@ WAKE_WORD = WakeWordDesign(grammar=("hey next cloud", "[unk]"), phrase=("hey", "
     neighbour_words=("week", "year", ...),  # 21 words, see config.py
     check_after_chunks=(3, 5), check_window_ms=3_000, max_word_gap_ms=200,
     model_name="vosk-model-small-en-us-0.15",
-    model_url="https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
-    model_sha256="30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
-    model_size_mb=40, vosk_version="0.3.45", sample_rate=16_000, chunk_ms=100, cooldown_ms=1500,
+    model=Download("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip", sha256, size),
+    engine={"cpython-312-x86_64-linux-gnu": (vosk, cffi, tqdm, srt),   # one Download each: url, sha256,
+            "cpython-312-aarch64-linux-gnu": (vosk, cffi, tqdm, srt)}, # exact size in bytes (F18)
+    vosk_version="0.3.45", sample_rate=16_000, chunk_ms=100, cooldown_ms=1500,
     mic_retry_s=(5, 15, 60))  # waits after microphone errors; the last one repeats
 
 HOTKEY_DEFAULT = "<Super><Alt>space"
@@ -369,6 +374,7 @@ def recordings_dir() -> Path:  """user_cache_dir()/recordings  (created 0700 on 
 def answers_dir() -> Path:     """user_cache_dir()/answers     (created 0700 on first call)"""
 def phrases_dir() -> Path:     """user_cache_dir()/phrases     (not created)"""
 def models_dir() -> Path:      """user_data_dir()/models       (not created)"""
+def engine_dir() -> Path:      """user_data_dir()/engine       (not created)"""
 def venv_dir() -> Path:        """user_data_dir()/venv  (the launcher and install-wakeword.sh use the same path)"""
 def data_dir() -> Path | None:
     """Return $NC_VOICE_DATA_DIR if set and existing, else <repo>/data if
@@ -880,12 +886,14 @@ Contract of `GstAudioBackend` (tests check it):
 
 ### 4.10 `wakeword.py` (WP3): optional, on-device "Hey Nextcloud"
 
-`vosk` is imported **only inside functions** (`importlib.import_module("vosk")`). The rest
+`vosk` is imported **only inside functions** (`vosk_engine.load`). The rest
 of the app must work without vosk installed. Nothing leaves the device and no audio is
 written to disk.
 
 ```python
-def vosk_available() -> bool: """importlib.util.find_spec('vosk') is not None"""
+def vosk_available() -> bool: """find_spec('vosk') is not None: a vosk that is not ours, e.g. in the venv"""
+def engine_path() -> Path:    """config.engine_dir()/vosk_engine.abi()"""
+def engine_installed() -> bool: """engine_path()/vosk/__init__.py exists."""
 def model_path(design: WakeWordDesign = config.WAKE_WORD) -> Path: """config.models_dir()/design.model_name"""
 def model_installed(design: WakeWordDesign = config.WAKE_WORD) -> bool:
     """model_path()/am/final.mdl and model_path()/conf/model.conf exist."""
@@ -893,15 +901,26 @@ def phrase_detected(result_text: str, phrase: tuple[str, ...] = config.WAKE_WORD
     """True iff result_text.split() contains phrase as a consecutive run.
     'hey next cloud' True; '[unk] hey next cloud' True; 'next cloud [unk]' False; 'hey next [unk]' False."""
 
-class ModelDownloader:
-    def __init__(self, runner: TaskRunner, design: WakeWordDesign = config.WAKE_WORD) -> None
-    def start(self, on_progress: Callable[[float], None], on_done: Callable[[AppError | None], None]) -> None:
-        """Worker: stream model_url (requests, verify=True, UA config.user_agent()) to
-        models_dir()/.download.zip; sha256 must equal model_sha256 (else delete it and report
-        AppError(PROTOCOL, 'Download damaged')). Extract to models_dir()/.extract-<uuid>/; reject members
-        that are absolute or contain '..'. Rename <extract>/<model_name> to model_path() atomically,
-        delete the temp files. on_progress(0..1) throttled to at most 10/s via GLib.idle_add."""
-    def cancel(self) -> None
+class Downloader:
+    installed: bool            # the last download is in its final place
+    engine_failed: bool        # the last download failed because of the engine
+    def __init__(self, design: WakeWordDesign = config.WAKE_WORD) -> None
+    def start(self, engine: bool, model: bool, on_progress: Callable[[float], None],
+              on_done: Callable[[AppError | None], None]) -> None:
+        """A thread per download: for the engine and/or the model, create a hidden folder .extract-<uuid>/ next to
+        the final place. Stream each Download into it (requests, verify=True, UA config.user_agent());
+        more bytes than its size, or another sha256: AppError(PROTOCOL). Unpack; reject members that
+        are absolute or contain '..'. Try the engine, with the model if that is new too
+        (vosk_engine.check). Only then rename both into place. The hidden folders are always deleted; after a kill, the next
+        start of the app deletes them. on_progress(0..1) counts all bytes, at most 10/s."""
+    def cancel(self) -> None   # on_done(error) before this returns; the worker installs nothing any more.
+                               # If the final renames have begun, it waits for them: all or nothing
+
+# vosk_engine.py
+def abi() -> str                                   # sysconfig SOABI: "cpython-312-x86_64-linux-gnu"
+def load(folder: Path | None) -> Any               # import vosk from our folder, or from the normal places
+def check(folder: Path | None, model: Path | None = None) -> None   # the same in a child process;
+                                                   # EngineError: import; ModelError: anything after it
 
 class WakeWordListener:
     """Pipeline: {src} ! queue ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,
@@ -931,14 +950,16 @@ class WakeWordService:
     status: WakeWordStatus                      # read-only property
     def connect_status(self, cb: Callable[[WakeWordStatus], None]) -> None
     def enable(self, *, paused: bool = False) -> WakeWordStatus:
-        """vosk missing -> NO_VOSK; model missing -> NO_MODEL (the caller asks for consent and then
-        calls download_model). Otherwise LOADING: load vosk.Model in the runner (SetLogLevel(-1)),
+        """Engine or model missing -> NOT_DOWNLOADED (the caller asks for consent and then calls
+        download), or UNSUPPORTED if there is no engine to download for this computer (F18).
+        Otherwise LOADING: try the engine in a child process, then load vosk.Model in the runner,
         then start the listener -> LISTENING. The model is cached for later resumes.
         paused=True (a conversation or a sound is running): PAUSED, the mic stays closed until
         resume(). A mic error gives ERROR; the mic is tried again after mic_retry_s (5 s, 15 s,
-        then every 60 s) until it works, or until pause(), disable() or download_model()."""
-    def download_model(self, on_progress: Callable[[float], None],
-                       on_done: Callable[[AppError | None], None]) -> None  # status DOWNLOADING while running
+        then every 60 s) until it works, or until pause(), disable() or download()."""
+    def missing(self) -> dict[str, tuple[Download, ...]]   # what download() would fetch, by name
+    def download(self, on_progress: Callable[[float], None],
+                 on_done: Callable[[AppError | None], None]) -> None  # status DOWNLOADING while running
     def disable(self) -> None             # -> OFF, listener stopped
     def pause(self) -> None               # LISTENING -> PAUSED, mic released synchronously. Also valid
                                           # while the model is still loading: the listener must then
@@ -1101,6 +1122,7 @@ class PreferencesDeps:
     launcher_command: str
     enable_wake_word: Callable[[], WakeWordStatus]    # app: never listens without an account
     on_shortcut_changed: Callable[[], None]
+    on_wake_word_failed: Callable[[str], None]        # app: notification, if Settings are not open
     on_phrases_changed: Callable[[], None]     # app fetches or deletes the phrases
 
 class PreferencesDialog(Adw.PreferencesDialog):   # Adw >= 1.5
@@ -1118,11 +1140,13 @@ Groups:
 - **Start at login**: a switch bound to `autostart`.
 - **Wake word**: a switch titled "Listen for 'Hey Nextcloud'".
   - On enable, call `enable()`.
-  - If the result is `NO_VOSK`, turn the switch back off and show
-    "Install the optional wake-word support: run scripts/install-wakeword.sh, then restart NC Voice."
-  - If the result is `NO_MODEL`, show an Adw.AlertDialog: "Download the speech model
-    (about 40 MB) from alphacephei.com? It is used only on this device." with Download /
-    Cancel, then a progress row.
+  - If the result is `UNSUPPORTED`, turn the switch back off and say so.
+  - If the result is `NOT_DOWNLOADED`, turn the switch back off and show one Adw.AlertDialog
+    for everything that is missing: what, how large in total, from which sites, and that listening
+    stays on this device. Buttons Download / Cancel. Then one progress row with Cancel. When it
+    is done, the switch goes on and the app listens. After an error or Cancel the switch is off
+    and shows a short message until the next try. If Settings are closed by then, a
+    notification says it too.
   - Persist the switch with `settings.update(wake_word_enabled=...)`.
 - **Advanced**: "Certificate file…", a Gtk.FileDialog that stores `ca_file`, and a "Reset"
   button.
@@ -1320,8 +1344,8 @@ shows the text at once and stays in **Thinking** for this time, at most about 30
 ## 7. Wake word flow
 
 1. The switch is off by default, and the mic is closed outside conversations.
-2. Switching it on calls `WakeWordService.enable()`, which returns NO_VOSK (explain the
-   install script), NO_MODEL (consent dialog, download, sha256 check, extract), or
+2. Switching it on calls `WakeWordService.enable()`, which returns UNSUPPORTED,
+   NOT_DOWNLOADED (consent dialog, download, sha256 check, extract, try out: F18), or
    LOADING, followed by LISTENING. The setting is persisted in settings.json.
 3. While LISTENING: a local pulsesrc → appsink → Vosk pipeline runs, the tray icon is
    `WAKE_WORD`, and the window shows a pill. **Nothing is sent to the server.**
@@ -1330,8 +1354,8 @@ shows the text at once and stays in **Thinking** for this time, at most about 30
    one capture stream is open at a time. From here on the flow is identical to the hotkey.
 5. On `ConversationEnded`: when the goodbye or error sound has ended, `resume()`, and detections are ignored for 1.5 s.
 6. On app start with `wake_word_enabled` true: `enable()` runs after login. If vosk or the
-   model has disappeared, the status shows NO_VOSK / NO_MODEL in Preferences and the app
-   keeps working.
+   model has disappeared or is damaged, the app saves the setting as off, and Preferences
+   (or a notification, if they are closed) say what is missing. The app keeps working.
 
 ---
 
@@ -1442,7 +1466,7 @@ with `file_id`; Basic auth; `OCS-APIRequest`.
 | `tests/test_vad.py` | WP3 | The `LevelVad` cases from audio research test A: start and end times, a 700 ms pause does not end, a 100 ms click is ignored, no_speech at 8 s, max_length at 30 s, noisy room (-34 dB floor) adapts, -inf handled, calibration lock. |
 | `tests/test_audio_pipelines.py` | WP3 | marker `gst`: `Recorder` with an `audiotestsrc`-based voice simulation gives SPEECH_ENDED and a valid 16 kHz mono WAV; NO_SPEECH gives `None` and the file is deleted; cancel gives CANCELLED; a failing source gives a synchronous ERROR; after every result the pipeline is None or NULL; `Player` EOS and stop with `fakesink sync=true`; `GstAudioBackend` honours the AudioBackend contract (exactly one on_done, MainThread, RuntimeError on a double start). |
 | `tests/test_earcons.py` | WP3 | `synth_earcon` length = sum of notes + tail, peak ≈ -18 dBFS ±1 dB, a 0 Hz note is silent; each earcon plays to `fakesink` and reaches EOS (marker `gst`). |
-| `tests/test_wakeword.py` | WP3 | `phrase_detected` table (including the vt.py outputs above); `model_installed`; `ModelDownloader` against a local HTTP server: sha mismatch rejected, zip-slip rejected, success extracts atomically; `WakeWordService.enable` → NO_VOSK when import fails (monkeypatch `find_spec`), NO_MODEL without the model. Markers `vosk` + `espeak` + `gst`: espeak-ng synthesises "hey next cloud" → WAV → `source_desc` = `filesrc location=... ! wavparse` → detected; "next cloud" and "hey next" → not detected; pause releases the pipeline (NULL). |
+| `tests/test_wakeword.py` | WP3 | `phrase_detected` table (including the vt.py outputs above); `model_installed`; `Downloader` against a local HTTP server, with small Python-only packages: sha mismatch, zip-slip, full disk, cancel and a crashing engine leave nothing behind; success moves engine and model into place together; `WakeWordService.enable` → NOT_DOWNLOADED or UNSUPPORTED. Markers `vosk` + `espeak` + `gst`: espeak-ng synthesises "hey next cloud" → WAV → `source_desc` = `filesrc location=... ! wavparse` → detected; "next cloud" and "hey next" → not detected; pause releases the pipeline (NULL). |
 | `tests/test_hotkey.py` | WP4 | `GSETTINGS_BACKEND=keyfile` plus `GSETTINGS_SCHEMA_DIR` with minimal schemas compiled from `tests/data/schemas/*.gschema.xml` (own minimal copies of the media-keys, custom-keybinding and wm.keybindings keys; skip if `glib-compile-schemas` is missing): conflict with Super+Space; default free; install is idempotent and keeps a user's `custom0`; uninstall restores; installing on a conflict changes nothing. |
 | `tests/test_autostart.py` | WP4 | enable and disable are idempotent; Exec quoting with a space and `$`; the file passes `Gio.DesktopAppInfo.new_from_filename`. |
 | `tests/test_tray.py` | WP4 | marker `dbus`: a fake StatusNotifierWatcher in-process registers the item; the dbusmenu layout has the 5 items; `Event clicked` runs the callback; `Activate` passes the token; `set_state(MIC_ON)` emits NewStatus NeedsAttention and a NewIcon; the watcher restarts → re-registered; no watcher → no error. |
@@ -1483,7 +1507,7 @@ Notes for parallel work:
 - WP4's `app.py` integrates everything. Build it against the interfaces in this document;
   run the smoke test once WP1–WP3 have landed.
 - WP5's README must contain: the apt line, install and run steps, the hotkey setup, the
-  wake-word install (`scripts/install-wakeword.sh`, model download on consent), the
+  wake-word setup (switch, download on consent), the
   retention promise exactly as in section 9 (including F1 and F2), self-signed
   certificate options, the logout behaviour, and the "Not in v1" list.
 - `LICENSE`: the verbatim GNU AGPL v3 text. gnu.org is not reachable from the build
@@ -1509,7 +1533,7 @@ Notes for parallel work:
 6. Wake-word start focus: `present()` without an activation token may show "NC Voice is
    ready" instead of focusing on Wayland, so Esc needs a click first. The hotkey and the
    tray always work.
-7. The model URL's bytes match the pinned sha256 (computed from the build-machine copy).
+7. The wake word on aarch64: the files were downloaded and checked, but never run.
 8. Whether Nextcloud 35/36 honours `X-NC-Skip-Trashbin` (F2). UNVERIFIED.
 9. Context Agent behaviour for an audio message with `agencyConfirm=1` (contract §11.9);
    v1 never does it.
@@ -1574,3 +1598,19 @@ Notes for parallel work:
   the clean-up of temporary audio does not. With the switch off nothing is fetched.
 - **F17:** the app asks for an answer and for speech every second (`NETWORK.poll_interval_s`).
   The login still polls every 2 s.
+- **F18 (wake word download):** the wake word needs no Terminal, no pip and no restart. One question covers all that
+  is missing; one progress bar shows it.
+  - `config.WAKE_WORD.engine` lists, per Python version and processor (`SOABI`), the files that
+    `import vosk` needs: vosk, cffi (for `_cffi_backend`), tqdm and srt. requests comes from apt.
+    Each has a fixed address, exact size and sha256. srt has no wheel, so its source archive
+    is used; only `srt.py` is taken and nothing is built.
+  - They go to `user_data_dir()/engine/<SOABI>/`. The folder does not depend on the app version,
+    so an update of the app does not download again. A new Python version does.
+  - The folder is complete in itself, so removing a system package later does not break it. But it
+    is searched **last**, and only while vosk is imported. It never replaces a system module.
+  - A vosk that is already installed (the venv of `scripts/install-wakeword.sh`) is used if it
+    really imports. Then only the model can be missing.
+  - The compiled code could crash. So before each load, `vosk_engine.check` does the same steps
+    in a child process (under a second). A part that fails there counts as missing, so the
+    switch offers a fresh download of that part only: the engine if the import fails, else the
+    model. If a fresh model fails too, it was the engine.

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Install the optional wake-word support (the Python package "vosk") for the
-# current user. Never uses sudo. Ubuntu 24.04 does not allow pip to install into
-# the system Python (PEP 668), so vosk goes into a virtual environment that can
-# also see the system packages. The speech model is not downloaded here: the
-# app asks first.
+# Most people do not need this script: the app downloads the speech engine itself
+# when the wake word is switched on. The script is for computers where the app says
+# that it is not supported (another Python version or processor), and it repairs or
+# removes what it installed earlier.
+#
+# It installs the Python package "vosk" for the current user. Never uses sudo.
+# Ubuntu 24.04 does not allow pip to install into the system Python (PEP 668), so
+# vosk goes into a virtual environment that can also see the system packages. The
+# speech model is not downloaded here: the app asks first.
 set -euo pipefail
 
 VOSK_VERSION="0.3.45" # keep in step with WAKE_WORD.vosk_version in config.py
@@ -13,6 +17,9 @@ VOSK_VERSION="0.3.45" # keep in step with WAKE_WORD.vosk_version in config.py
 usage() {
     cat <<'EOF'
 Usage: scripts/install-wakeword.sh [--uninstall] [--help]
+
+Only needed if NC Voice says that your computer is not supported when you
+switch on "Hey Nextcloud". Otherwise the app downloads what it needs.
 
   (no option)   install or repair the wake-word support
   --uninstall   remove the wake-word support
@@ -54,16 +61,34 @@ if [[ -L "$VENV" ]] || { [[ -e "$VENV" ]] && [[ ! -f "$MARKER" ]]; }; then
     die "$VENV exists but was not made by this script. Nothing was changed."
 fi
 
+has_files() { # folder: a cancelled download may leave an empty one
+    [[ -d "$1" && -n "$(ls -A -- "$1")" ]]
+}
+
+remove_empty_downloads() {
+    local dir
+    for dir in "$APP_DATA/engine" "$APP_DATA/models"; do
+        if [[ -d "$dir" && ! -L "$dir" ]]; then
+            rmdir --ignore-fail-on-non-empty -- "$dir"
+        fi
+    done
+}
+
 if [[ "$MODE" == uninstall ]]; then
     if [[ -d "$VENV" ]]; then
         rm -rf -- "$VENV"
         echo "Removed $VENV"
+        remove_empty_downloads
         # Remove our folder too, but only if nothing is left in it.
         rmdir --ignore-fail-on-non-empty -- "$APP_DATA"
     else
-        echo "Nothing to remove: the wake-word support is not installed."
+        echo "Nothing to remove: this script has installed nothing."
     fi
-    if [[ -d "$APP_DATA/models" ]]; then
+    if has_files "$APP_DATA/engine"; then
+        echo "Kept the speech engine that the app downloaded. Delete it by hand if you want:"
+        echo "  $APP_DATA/engine"
+    fi
+    if has_files "$APP_DATA/models"; then
         echo "Kept the speech model. Delete it by hand if you want:"
         echo "  $APP_DATA/models"
     fi

@@ -31,7 +31,7 @@ def test_values_of_the_architecture():
     assert config.RETENTION == t.RetentionDesign(172_800, 1_800, "nc-voice-", 14_400)
     assert config.WAKE_WORD.grammar == ("hey next cloud", "[unk]")
     assert config.WAKE_WORD.phrase == ("hey", "next", "cloud")
-    assert config.WAKE_WORD.model_sha256 == "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+    assert config.WAKE_WORD.model.sha256 == "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
     assert set(config.WAKE_WORD.phrase).isdisjoint(config.WAKE_WORD.neighbour_words)
     assert (config.WAKE_WORD.check_after_chunks, config.WAKE_WORD.check_window_ms) == ((3, 5), 3_000)
     assert config.WAKE_WORD.max_word_gap_ms == 200
