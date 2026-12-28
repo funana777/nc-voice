@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Global shortcut through GNOME's custom keyboard shortcuts (Wayland and X11).
+"""Global shortcuts through GNOME's custom keyboard shortcuts (Wayland and X11).
 
-gnome-shell grabs the key and gnome-settings-daemon runs our command. The entry
-lives under its own path (``config.HOTKEY_DCONF_PATH``), so it can be found,
-updated and removed without ever touching a shortcut the user made.
+gnome-shell grabs the key and gnome-settings-daemon runs our command. Each entry
+lives under its own path (``Shortcut.path``), so it can be found, updated and removed
+without ever touching a shortcut the user made.
 
-Only a button in Preferences adds or removes the shortcut. At start the app may
+Only a button in Preferences adds or removes a shortcut. At start the app may
 correct the command of a shortcut that exists already.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import NamedTuple
 
 import gi
 
@@ -38,6 +39,25 @@ _CONFLICT_PREFIXES = (
 )
 
 
+class Shortcut(NamedTuple):
+    """One shortcut that the user can set up."""
+
+    path: str  # of its entry in the GNOME settings
+    name: str
+    option: str  # of the launcher
+    bindings: tuple[str, ...]  # offered in Preferences, the default first
+
+
+TOGGLE = Shortcut(
+    config.HOTKEY_DCONF_PATH, config.HOTKEY_NAME, "--toggle",
+    (config.HOTKEY_DEFAULT, config.HOTKEY_ALTERNATIVE),
+)
+MUTE = Shortcut(
+    config.MUTE_HOTKEY_DCONF_PATH, config.MUTE_HOTKEY_NAME, "--toggle-mute",
+    (config.MUTE_HOTKEY_DEFAULT, config.MUTE_HOTKEY_ALTERNATIVE),
+)
+
+
 def available() -> bool:
     """True if this desktop has GNOME's custom shortcuts."""
     source = Gio.SettingsSchemaSource.get_default()
@@ -57,10 +77,10 @@ def _valid_path(path: str) -> bool:
     return path.startswith("/") and path.endswith("/") and "//" not in path
 
 
-def find_conflicts(binding: str) -> list[str]:
+def find_conflicts(binding: str, shortcut: Shortcut = TOGGLE) -> list[str]:
     """Everything that already uses ``binding``, as "schema key 'value'" strings.
 
-    Our own entry is not a conflict. Raises ValueError for an invalid binding.
+    The entry of ``shortcut`` itself is not a conflict. Raises ValueError for an invalid binding.
     """
     target = _normalise(binding)
     if target is None:
@@ -84,7 +104,7 @@ def find_conflicts(binding: str) -> list[str]:
                     hits.append(f"{schema_id} {key} '{accelerator}'")
     if available():
         for path in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
-            if path == config.HOTKEY_DCONF_PATH or not _valid_path(path):
+            if path == shortcut.path or not _valid_path(path):
                 continue
             entry = Gio.Settings.new_with_path(CUSTOM, path)
             accelerator = entry.get_string("binding")
@@ -94,62 +114,64 @@ def find_conflicts(binding: str) -> list[str]:
     return hits
 
 
-def current() -> str | None:
+def current(shortcut: Shortcut = TOGGLE) -> str | None:
     """The binding of our installed shortcut, or None."""
     if not available():
         return None
-    if config.HOTKEY_DCONF_PATH not in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
+    if shortcut.path not in Gio.Settings.new(MEDIA_KEYS).get_strv(PATHS_KEY):
         return None
-    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    entry = Gio.Settings.new_with_path(CUSTOM, shortcut.path)
     return entry.get_string("binding") or None
 
 
-def install(command: str, binding: str = config.HOTKEY_DEFAULT) -> list[str]:
+def install(command: str, binding: str | None = None, shortcut: Shortcut = TOGGLE) -> list[str]:
     """Make ``binding`` run ``command`` (a shell-quoted command line).
+    Without ``binding`` it is the default of ``shortcut``.
 
     Returns the conflicts and changes nothing if the binding is already in use;
     an empty list means the shortcut is installed. Safe to call again.
     """
-    conflicts = find_conflicts(binding)
+    binding = binding or shortcut.bindings[0]
+    conflicts = find_conflicts(binding, shortcut)
     if conflicts:
         return conflicts
     if not available():
         raise RuntimeError("GNOME custom shortcuts are not available")
-    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    entry = Gio.Settings.new_with_path(CUSTOM, shortcut.path)
     entry.delay()  # write the three keys in one go
-    entry.set_string("name", config.HOTKEY_NAME)
+    entry.set_string("name", shortcut.name)
     entry.set_string("command", command)
     entry.set_string("binding", binding)
     entry.apply()
     media = Gio.Settings.new(MEDIA_KEYS)
     paths = media.get_strv(PATHS_KEY)
-    if config.HOTKEY_DCONF_PATH not in paths:
-        media.set_strv(PATHS_KEY, [*paths, config.HOTKEY_DCONF_PATH])
+    if shortcut.path not in paths:
+        media.set_strv(PATHS_KEY, [*paths, shortcut.path])
     Gio.Settings.sync()
     log.info("shortcut installed: %s", binding)
     return []
 
 
-def update_command(command: str) -> None:
+def update_command(command: str, shortcut: Shortcut = TOGGLE) -> None:
     """Let our shortcut run ``command``, if it is installed. Never adds a shortcut."""
-    if current() is None:
+    if current(shortcut) is None:
         return
-    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    entry = Gio.Settings.new_with_path(CUSTOM, shortcut.path)
     if entry.get_string("command") != command:
         entry.set_string("command", command)
         Gio.Settings.sync()
         log.info("shortcut command updated")
 
 
-def uninstall() -> None:
+def uninstall(shortcut: Shortcut = TOGGLE) -> None:
     """Remove our shortcut and nothing else."""
     if not available():
         return
     media = Gio.Settings.new(MEDIA_KEYS)
     paths = media.get_strv(PATHS_KEY)
-    if config.HOTKEY_DCONF_PATH in paths:
-        media.set_strv(PATHS_KEY, [p for p in paths if p != config.HOTKEY_DCONF_PATH])
-    entry = Gio.Settings.new_with_path(CUSTOM, config.HOTKEY_DCONF_PATH)
+    if shortcut.path in paths:
+        media.set_strv(PATHS_KEY, [p for p in paths if p != shortcut.path])
+    entry = Gio.Settings.new_with_path(CUSTOM, shortcut.path)
     for key in ("name", "command", "binding"):
         entry.reset(key)
     Gio.Settings.sync()

@@ -39,6 +39,9 @@ def test_values_of_the_architecture():
     assert config.HOTKEY_DEFAULT == "<Super><Alt>space"
     assert config.HOTKEY_ALTERNATIVE == "<Control><Super>space"
     assert config.HOTKEY_DCONF_PATH.endswith("/custom-keybindings/nc-voice/")
+    assert config.MUTE_HOTKEY_DEFAULT == "<Super><Alt>m"
+    assert config.MUTE_HOTKEY_ALTERNATIVE == "<Control><Super>m"
+    assert config.MUTE_HOTKEY_DCONF_PATH.endswith("/custom-keybindings/nc-voice-mute/")
     assert config.EARCONS.sounds[t.Earcon.ATTENTION].notes == ((880.0, 120), (0.0, 70), (880.0, 120))
 
 

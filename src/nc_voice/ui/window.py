@@ -116,6 +116,7 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._stage = Stage.IDLE
         self._speech_detected = False
         self._wake_word_status = WakeWordStatus.OFF
+        self._muted = False
         self._shortcut: str | None = None
         self._message_count = 0
         _install_css()
@@ -155,6 +156,12 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         menu.append("Quit", "app.quit")
         self._title = Adw.WindowTitle(title=config.APP_NAME)
         header = Adw.HeaderBar(title_widget=self._title)
+        self._mute_button = Gtk.ToggleButton(
+            icon_name=f"{config.APP_ID}-muted-symbolic", action_name="app.mute",
+            tooltip_text="Mute microphone (Ctrl+M)",
+        )
+        self._mute_button.update_property([Gtk.AccessibleProperty.LABEL], ["Mute microphone"])
+        header.pack_start(self._mute_button)
         header.pack_end(Gtk.MenuButton(
             icon_name="open-menu-symbolic", menu_model=menu, primary=True,
             tooltip_text="Main menu",
@@ -214,6 +221,11 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._confirmation = self._build_confirmation()
         page.append(self._confirmation)
 
+        self._unmute_button = Gtk.Button(
+            label="Unmute", css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER,
+            action_name="app.mute",
+        )
+        page.append(self._unmute_button)
         self._start_button = Gtk.Button(
             css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER
         )
@@ -302,6 +314,15 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         self._wake_word_status = status
         self._refresh()
 
+    def set_muted(self, muted: bool) -> None:
+        """Show whether the user muted the microphone."""
+        self._muted = muted
+        self._refresh()
+        # In a conversation, the stage "Muted" or an opening microphone follows: see _SILENT_STAGES.
+        if self._stage not in (Stage.LISTENING, Stage.MUTED):
+            text = "Microphone muted" if muted else "Microphone no longer muted"
+            self._say(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+
     def set_shortcut(self, binding: str | None) -> None:
         """Tell the window which shortcut is installed, so its hint is true."""
         self._shortcut = None
@@ -336,6 +357,8 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
         wake_word = not active and self._wake_word_status is WakeWordStatus.LISTENING
         if info.mic_on:
             icon, text = "audio-input-microphone-symbolic", "Microphone on"
+        elif self._muted:
+            icon, text = f"{config.APP_ID}-muted-symbolic", "Microphone muted"
         elif wake_word:
             icon = f"{config.APP_ID}-wakeword-symbolic"
             text = "Listening for “Hey Nextcloud” (on this device)"
@@ -348,6 +371,8 @@ class ConversationWindow(Adw.ApplicationWindow, ConversationObserver):
 
         self._start_button.set_label("Try Again" if self._stage is Stage.ERROR else "Start")
         self._start_button.set_visible(not active)
+        self._unmute_button.set_visible(self._stage is Stage.MUTED)
+        self._mute_button.set_visible(self.page == "conversation")
         self._stop_button.set_visible(active and self._stage is not Stage.CONFIRMING)
 
     def _idle_hint(self) -> str:

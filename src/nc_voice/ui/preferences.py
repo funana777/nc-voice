@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Settings dialog: account, shortcut, phrases, start at login, wake word, certificate."""
+"""Settings dialog: account, shortcuts, phrases, start at login, wake word, certificate."""
 
 from __future__ import annotations
 
@@ -74,6 +74,86 @@ def _accelerator_label(binding: str) -> str:
     return Gtk.accelerator_get_label(key, modifiers) if ok else binding
 
 
+class _ShortcutGroup:
+    """Shows one global shortcut, sets it up and removes it."""
+
+    def __init__(self, shortcut: hotkey.Shortcut, title: str, description: str, launcher: str,
+                 on_changed: Callable[[], None], on_error: Callable[[str], None]) -> None:
+        self._shortcut = shortcut
+        self._description = description
+        self._launcher = launcher
+        self._command = f"{launcher} {shortcut.option}"
+        self._on_changed = on_changed
+        self._on_error = on_error
+        self.widget = Adw.PreferencesGroup(title=title)
+        self._current_row = Adw.ActionRow(use_markup=False, title="Current shortcut")
+        self._remove_button = self._button("Remove", self._remove)
+        self._current_row.add_suffix(self._remove_button)
+        self.widget.add(self._current_row)
+        self._choices: dict[str, tuple[Adw.ActionRow, Gtk.Button]] = {}
+        for binding in shortcut.bindings:
+            row = Adw.ActionRow(use_markup=False, title=_accelerator_label(binding))
+            button = self._button("Set Up", lambda b=binding: self.install(b))
+            row.add_suffix(button)
+            self._choices[binding] = (row, button)
+            self.widget.add(row)
+
+    @staticmethod
+    def _button(label: str, on_click: Callable[[], None]) -> Gtk.Button:
+        button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+        button.connect("clicked", lambda _button: on_click())
+        return button
+
+    def refresh(self) -> None:
+        """Show the shortcut that is set up now."""
+        if not hotkey.available():
+            self.widget.set_description(
+                "NC Voice cannot add a shortcut on this desktop. "
+                "In your system settings, add one that runs this command."
+            )
+            self._current_row.set_title("Command")
+            self._current_row.set_subtitle(self._command)
+            self._current_row.set_subtitle_selectable(True)
+            self._remove_button.set_visible(False)
+            for row, _button in self._choices.values():
+                row.set_visible(False)
+            return
+        text = self._description
+        if self._launcher.endswith(" -m nc_voice"):
+            text += (
+                " NC Voice is not installed yet: run scripts/install.sh first, "
+                "or the shortcut may not work."
+            )
+        self.widget.set_description(text)
+        current = hotkey.current(self._shortcut)
+        self._current_row.set_subtitle(_accelerator_label(current) if current else "Not set up")
+        self._remove_button.set_visible(current is not None)
+        for binding, (row, button) in self._choices.items():
+            row.set_subtitle("")
+            row.set_visible(binding != current)
+            button.set_label("Use This" if current else "Set Up")
+
+    def install(self, binding: str) -> None:
+        """Set up ``binding``, or say what already uses it."""
+        try:
+            conflicts = hotkey.install(self._command, binding, self._shortcut)
+        except Exception:
+            log.exception("Could not set up the shortcut")
+            self._on_error("Could not set up the shortcut.")
+            return
+        self.refresh()
+        if conflicts:
+            # "schema key 'value'": the schema id means nothing to most people.
+            names = ", ".join(c.split(" ", 1)[1].rsplit(" ", 1)[0] for c in conflicts)
+            self._choices[binding][0].set_subtitle(f"Already in use: {names}. Nothing was changed.")
+        self._on_changed()
+
+    def _remove(self) -> None:
+        hotkey.uninstall(self._shortcut)
+        self.refresh()
+        self._on_changed()
+
+
 class PreferencesDialog(Adw.PreferencesDialog):
     """One instance per app; call ``refresh()`` before presenting it again."""
 
@@ -85,10 +165,19 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._refreshing = False
         self._downloading = False
         self._download_error: str | None = None  # shown until the next try
+        self._shortcuts = [
+            _ShortcutGroup(shortcut, title, description, deps.launcher_command,
+                           deps.on_shortcut_changed, self._toast)
+            for shortcut, title, description in (
+                (hotkey.TOGGLE, "Keyboard Shortcut", "Starts or stops a conversation from anywhere."),
+                (hotkey.MUTE, "Mute Shortcut",
+                 "Mutes or unmutes the microphone for NC Voice from anywhere. Other apps are not muted."),
+            )
+        ]
         page = Adw.PreferencesPage()
         for group in (
             self._build_account(),
-            self._build_shortcut(),
+            *(group.widget for group in self._shortcuts),
             self._build_conversation(),
             self._build_background(),
             self._build_privacy(),
@@ -117,21 +206,6 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._account_row.add_suffix(self._logout_button)
         group.add(self._account_row)
         return group
-
-    def _build_shortcut(self) -> Adw.PreferencesGroup:
-        self._shortcut_group = Adw.PreferencesGroup(title="Keyboard Shortcut")
-        self._shortcut_row = self._row("Current shortcut")
-        self._remove_button = self._button("Remove", self._remove_shortcut)
-        self._shortcut_row.add_suffix(self._remove_button)
-        self._shortcut_group.add(self._shortcut_row)
-        self._choices: dict[str, tuple[Adw.ActionRow, Gtk.Button]] = {}
-        for binding in (config.HOTKEY_DEFAULT, config.HOTKEY_ALTERNATIVE):
-            row = self._row(_accelerator_label(binding))
-            button = self._button("Set Up", lambda b=binding: self._install_shortcut(b))
-            row.add_suffix(button)
-            self._choices[binding] = (row, button)
-            self._shortcut_group.add(row)
-        return self._shortcut_group
 
     def _build_conversation(self) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title="Conversation")
@@ -188,7 +262,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
             self._account_row.set_title(name)
             self._account_row.set_subtitle(credentials.server)
         self._logout_button.set_visible(credentials is not None)
-        self._refresh_shortcut()
+        for group in self._shortcuts:
+            group.refresh()
         self._set_switch(self._phrases_row, self._deps.settings.load().say_phrases)
         self._set_switch(self._autostart_row, autostart.is_enabled())
         self._refresh_wake_word()
@@ -200,54 +275,6 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._refreshing = True
         row.set_active(active)
         self._refreshing = False
-
-    # ---- shortcut ----------------------------------------------------------
-    def _refresh_shortcut(self) -> None:
-        if not hotkey.available():
-            self._shortcut_group.set_description(
-                "NC Voice cannot add a shortcut on this desktop. "
-                "In your system settings, add one that runs this command."
-            )
-            self._shortcut_row.set_title("Command")
-            self._shortcut_row.set_subtitle(f"{self._deps.launcher_command} --toggle")
-            self._shortcut_row.set_subtitle_selectable(True)
-            self._remove_button.set_visible(False)
-            for row, _button in self._choices.values():
-                row.set_visible(False)
-            return
-        text = "Starts or stops a conversation from anywhere."
-        if self._deps.launcher_command.endswith(" -m nc_voice"):
-            text += (
-                " NC Voice is not installed yet: run scripts/install.sh first, "
-                "or the shortcut may not work."
-            )
-        self._shortcut_group.set_description(text)
-        current = hotkey.current()
-        self._shortcut_row.set_subtitle(_accelerator_label(current) if current else "Not set up")
-        self._remove_button.set_visible(current is not None)
-        for binding, (row, button) in self._choices.items():
-            row.set_subtitle("")
-            row.set_visible(binding != current)
-            button.set_label("Use This" if current else "Set Up")
-
-    def _install_shortcut(self, binding: str) -> None:
-        try:
-            conflicts = hotkey.install(f"{self._deps.launcher_command} --toggle", binding)
-        except Exception:
-            log.exception("Could not set up the shortcut")
-            self._toast("Could not set up the shortcut.")
-            return
-        self._refresh_shortcut()
-        if conflicts:
-            # "schema key 'value'": the schema id means nothing to most people.
-            names = ", ".join(c.split(" ", 1)[1].rsplit(" ", 1)[0] for c in conflicts)
-            self._choices[binding][0].set_subtitle(f"Already in use: {names}. Nothing was changed.")
-        self._deps.on_shortcut_changed()
-
-    def _remove_shortcut(self) -> None:
-        hotkey.uninstall()
-        self._refresh_shortcut()
-        self._deps.on_shortcut_changed()
 
     # ---- phrases -----------------------------------------------------------
     def _phrases_switched(self, row: Adw.SwitchRow, _param: object) -> None:

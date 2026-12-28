@@ -139,6 +139,25 @@ Is the shortcut already in use? The settings say by what. Set up **Ctrl+Super+Sp
 
 Tip: switch on **Start at login** in the settings. Then the shortcut works right away.
 
+## Mute the microphone
+
+Mute is for NC Voice only. Your calls and other apps still hear you.
+
+- **In the top bar:** NC Voice icon > **Mute microphone**. The same place unmutes.
+- **In the window:** the button with the crossed-out microphone, or **Ctrl+M**.
+- **From anywhere:** set up the shortcut once: Settings > **Mute Shortcut** > **Alt+Super+M** > **Set Up**.
+
+You should see: a crossed-out microphone in the top bar, as long as NC Voice is muted.
+
+Good to know:
+
+- "Hey Nextcloud" does not listen while muted.
+- A conversation waits for you. An answer that is already on its way is still spoken.
+- What you were just saying is thrown away. After unmuting, say it again from the start.
+- If the screen turns off or locks while muted, the conversation ends.
+- After you quit NC Voice and start it again, it is no longer muted.
+  To stop listening for good, switch "Hey Nextcloud" off in the settings.
+
 ## Wake word "Hey Nextcloud" (optional)
 
 It is off by default. When it is on, the **microphone is on all the time**, and the top bar icon shows that.
@@ -219,7 +238,7 @@ Closing the window is not enough. The old version would keep running.
 
 ## Uninstall
 
-**1. In NC Voice:** Settings > **Remove** the shortcut, switch off **Start at login**, and **Log Out**.
+**1. In NC Voice:** Settings > **Remove** the shortcuts, switch off **Start at login**, and **Log Out**.
 Then top bar icon > **Quit**.
 
 **2. Did you ever run the script `install-wakeword.sh`?** Remove what it installed. If not, skip this step.
@@ -267,7 +286,7 @@ It lists what it kept, for example your settings and the download for "Hey Nextc
 | No icon in the top bar | Use the shortcut or the window. The icon needs Ubuntu's "AppIndicators" extension. |
 | "This computer is not supported" when you switch on "Hey Nextcloud" | See [Another processor or Python version](#another-processor-or-python-version). |
 | It starts when nobody called it | Words that sound like "Hey Nextcloud" can start it. Press Esc, or switch the wake word off. |
-| "Hey Nextcloud" does nothing | Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. If the screen has turned off by itself, wake it up first. To keep it on longer: Ubuntu Settings > Power > **Screen Blank**. |
+| "Hey Nextcloud" does nothing | Is the microphone crossed out in the top bar? Then unmute. Is the switch on? Is the top bar icon the wake-word one? Speak clearly, then pause. If the screen has turned off by itself, wake it up first. To keep it on longer: Ubuntu Settings > Power > **Screen Blank**. |
 | The microphone was unplugged | Plug it in again. The wake word comes back by itself within a minute. |
 | You use a screen reader | Use a headset. Otherwise the microphone can record what the screen reader says. |
 
@@ -370,6 +389,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 - A server voice that speaks German, and other languages than English and German
 - Nextcloud 36
 - A real screen reader
+- Mute on a real desktop with a real microphone
 - "Hey Nextcloud" on a computer with an ARM processor
 
 So on another computer or server, you can still find problems that we did not see.

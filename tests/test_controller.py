@@ -1056,3 +1056,100 @@ def test_temporary_audio_is_cleaned_up_without_the_phrases():
     app.speak()
     app.controller.shutdown()
     assert phrase.exists()
+
+
+# --- mute -----------------------------------------------------------------------------------
+
+
+def recordings(app):
+    return sum(call[0] == "start_recording" for call in app.audio.calls)
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_mute_throws_the_recording_away_and_unmute_starts_a_new_one(defer):
+    app = App(defer_cancel=defer)
+    app.start()
+    app.audio.speech_started()
+    late_speech = app.audio._on_speech_started
+    app.controller.set_muted(True)
+    late_speech()
+    assert ("cancel_recording",) in app.audio.calls
+    assert app.stages[-1] is Stage.MUTED and app.state is ConvState.LISTENING
+    app.controller.set_muted(False)
+    if defer:  # the microphone is still closing
+        assert recordings(app) == 1
+        app.audio.finish_cancel()
+    assert recordings(app) == 2 and app.stages[-1] is Stage.LISTENING
+    app.speak()
+    assert app.backend.count("run_voice_turn") == 1 and app.ended == []
+
+
+def test_mute_during_the_answer_lets_it_finish_and_then_waits():
+    app = App(backend=FakeAssistantBackend(with_audio=True))
+    app.start()
+    app.speak()
+    app.quiet()
+    app.controller.set_muted(True)
+    assert app.audio.playing and app.stages[-1] is Stage.SPEAKING
+    app.audio.finish_playback()
+    app.quiet()
+    assert app.stages[-1] is Stage.MUTED and recordings(app) == 1
+    app.controller.set_muted(False)
+    assert recordings(app) == 2 and app.stages[-1] is Stage.LISTENING
+
+
+def test_conversation_started_while_muted_records_nothing():
+    app = App()
+    app.controller.set_muted(True)
+    app.start()
+    app.quiet()
+    assert app.state is ConvState.LISTENING and app.stages[-1] is Stage.MUTED and recordings(app) == 0
+    app.controller.set_muted(False)
+    assert app.audio.mic_open
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_stop_while_muted_ends_and_nothing_opens_later(defer):
+    app = App(defer_cancel=defer)
+    app.start()
+    app.controller.set_muted(True)
+    app.handle(ESC)
+    if defer:
+        app.audio.finish_cancel()
+    assert app.ended == [EndReason.USER_STOP] and app.stages[-1] is Stage.IDLE
+    app.quiet()
+    app.controller.set_muted(False)
+    app.quiet()
+    assert recordings(app) == 1 and app.stages[-1] is Stage.IDLE
+
+
+def test_mute_right_after_a_stop_does_not_bring_the_conversation_back():
+    app = App(defer_cancel=True)
+    app.start()
+    app.handle(ESC)
+    app.controller.set_muted(True)
+    assert app.stages[-1] is Stage.IDLE
+    app.controller.set_muted(False)
+    app.audio.finish_cancel()
+    app.quiet()
+    assert recordings(app) == 1
+
+
+def test_a_recording_that_ends_while_it_is_muted_is_deleted_not_sent():
+    app = App(defer_cancel=True)
+    app.start()
+    app.controller.set_muted(True)
+    app.audio.finish_recording()
+    assert app.backend.count("run_voice_turn") == 0 and app.temp_files() == []
+    assert app.stages[-1] is Stage.MUTED
+
+
+def test_unmute_during_a_sound_waits_for_its_end():
+    app = App()  # an answer without speech: a sound says that it is there
+    app.start()
+    app.speak()
+    app.controller.set_muted(True)
+    app.controller.set_muted(False)
+    assert not app.audio.mic_open
+    app.quiet()
+    assert app.audio.mic_open and app.audio.violations == []

@@ -396,7 +396,7 @@ def test_real_data_files_can_be_installed(home: Path) -> None:
     result = install(ROOT, home)
     assert result.returncode == 0, result.stderr
     icons = {p.relative_to(ROOT / "data/icons/hicolor") for p in (ROOT / "data/icons/hicolor").rglob("*.svg")}
-    assert len(icons) == 4
+    assert len(icons) == 5
     for icon in icons:
         assert (home / ".local/share/icons/hicolor" / icon).is_file()
     desktop = (home / f".local/share/applications/{APP_ID}.desktop").read_text()

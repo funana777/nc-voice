@@ -761,7 +761,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
                             lambda creds, ca_file=None: NCClient(creds, ca_file=ca_file, design=NETWORK))
         monkeypatch.setattr(app_module, "WakeWordService",
                             lambda runner, heard: WakeWordService(runner, heard, source_desc=wake_microphone))
-        monkeypatch.setattr(app_module.hotkey, "current", lambda: None)
+        monkeypatch.setattr(app_module.hotkey, "current", lambda *_args: None)
         app = app_module.NCVoiceApp()
         app.set_application_id(f"{config.APP_ID}.Test{time.monotonic_ns()}")
         app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_COMMAND_LINE)

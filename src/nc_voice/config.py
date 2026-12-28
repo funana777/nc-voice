@@ -278,6 +278,11 @@ HOTKEY_ALTERNATIVE = "<Control><Super>space"
 HOTKEY_NAME = "NC Voice: start or stop conversation"
 HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice/"
 
+MUTE_HOTKEY_DEFAULT = "<Super><Alt>m"
+MUTE_HOTKEY_ALTERNATIVE = "<Control><Super>m"
+MUTE_HOTKEY_NAME = "NC Voice: mute or unmute the microphone"
+MUTE_HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice-mute/"
+
 # ---------------------------------------------------------------------------
 # Server parts, stages, tray
 # ---------------------------------------------------------------------------
@@ -299,6 +304,10 @@ STAGES = {
     ),
     Stage.LISTENING: StageInfo(
         "Listening", "Speak now. Press Esc to stop.", "audio-input-microphone-symbolic", True
+    ),
+    Stage.MUTED: StageInfo(
+        "Muted", "Unmute to go on talking. Press Esc to stop.",
+        "io.github.funana777.NCVoice-muted-symbolic", False
     ),
     Stage.THINKING: StageInfo(
         "Thinking", "Got it. The Assistant is working on it.", "content-loading-symbolic", False
@@ -324,6 +333,7 @@ TRAY = {
         "NC Voice – microphone on",
     ),
     TrayState.BUSY: ("io.github.funana777.NCVoice-symbolic", "Active", "NC Voice – conversation running"),
+    TrayState.MUTED: ("io.github.funana777.NCVoice-muted-symbolic", "Active", "NC Voice – microphone muted"),
 }
 
 # ---------------------------------------------------------------------------

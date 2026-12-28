@@ -304,6 +304,7 @@ HOTKEY_DEFAULT = "<Super><Alt>space"
 HOTKEY_ALTERNATIVE = "<Control><Super>space"
 HOTKEY_NAME = "NC Voice: start or stop conversation"
 HOTKEY_DCONF_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nc-voice/"
+# and the same four as MUTE_HOTKEY_*: <Super><Alt>m, <Control><Super>m, .../nc-voice-mute/ (F19)
 
 REQUIRED_PARTS = (ServerPart.SPEECH_TO_TEXT, ServerPart.CHAT_MODEL, ServerPart.TEXT_TO_SPEECH,
                   ServerPart.CONTEXT_AGENT, ServerPart.CONTEXT_AGENT_AUDIO)
@@ -312,6 +313,7 @@ STAGES = {
     Stage.IDLE:       StageInfo("Ready", "Press the shortcut to start talking.", "io.github.funana777.NCVoice-symbolic", False),
     Stage.STARTING:   StageInfo("Starting", "Connecting to your Nextcloud…", "network-transmit-receive-symbolic", False),
     Stage.LISTENING:  StageInfo("Listening", "Speak now. Press Esc to stop.", "audio-input-microphone-symbolic", True),
+    Stage.MUTED:      StageInfo("Muted", "Unmute to go on talking. Press Esc to stop.", "io.github.funana777.NCVoice-muted-symbolic", False),
     Stage.THINKING:   StageInfo("Thinking", "Got it. The Assistant is working on it.", "content-loading-symbolic", False),
     Stage.SPEAKING:   StageInfo("Speaking", "Press Esc to stop.", "audio-speakers-symbolic", False),
     Stage.CONFIRMING: StageInfo("Confirm", "Press Enter to confirm or Esc to cancel.", "dialog-question-symbolic", False),
@@ -323,6 +325,7 @@ TRAY = {
     TrayState.WAKE_WORD: ("io.github.funana777.NCVoice-wakeword-symbolic", "Active", "NC Voice – listening for “Hey Nextcloud” (on this device)"),
     TrayState.MIC_ON:    ("io.github.funana777.NCVoice-listening-symbolic", "NeedsAttention", "NC Voice – microphone on"),
     TrayState.BUSY:      ("io.github.funana777.NCVoice-symbolic", "Active", "NC Voice – conversation running"),
+    TrayState.MUTED:     ("io.github.funana777.NCVoice-muted-symbolic", "Active", "NC Voice – microphone muted"),
 }
 
 MISSING_PART_MESSAGES = {
@@ -1009,12 +1012,13 @@ Ports of the desktop research modules (tested there).
 ```python
 # hotkey.py
 def available() -> bool
-def find_conflicts(binding: str) -> list[str]          # human-readable "schema key 'value'" strings
-def current() -> str | None                            # our installed binding, or None
-def install(command: str, binding: str = config.HOTKEY_DEFAULT) -> list[str]
-    # conflicts -> returns them and changes nothing; [] = installed (delay()/apply(), path config.HOTKEY_DCONF_PATH)
-def update_command(command: str) -> None               # only if our shortcut is installed
-def uninstall() -> None
+class Shortcut(NamedTuple): path, name, option, bindings   # TOGGLE and MUTE (F19); every function defaults to TOGGLE
+def find_conflicts(binding: str, shortcut=TOGGLE) -> list[str]   # human-readable "schema key 'value'" strings
+def current(shortcut=TOGGLE) -> str | None                            # our installed binding, or None
+def install(command: str, binding: str | None = None, shortcut=TOGGLE) -> list[str]
+    # conflicts -> returns them and changes nothing; [] = installed (delay()/apply(), path shortcut.path)
+def update_command(command: str, shortcut=TOGGLE) -> None               # only if our shortcut is installed
+def uninstall(shortcut=TOGGLE) -> None
 # autostart.py
 def is_enabled() -> bool
 def set_enabled(on: bool, launcher: str) -> None       # $XDG_CONFIG_HOME/autostart/<APP_ID>.desktop, Exec="<launcher>" --background
@@ -1614,3 +1618,10 @@ Notes for parallel work:
     in a child process (under a second). A part that fails there counts as missing, so the
     switch offers a fresh download of that part only: the engine if the import fails, else the
     model. If a fresh model fails too, it was the engine.
+- **F19 (mute):** mute is one state of the app (`app.mute`: tray, window, Ctrl+M, `--toggle-mute` for a
+  second GNOME shortcut). It closes the microphone before it returns, for the recording and for the
+  wake word, and nothing but the user opens it again. `Conversation` does not know about it: the
+  `Controller` throws the recording away, keeps the token, shows `Stage.MUTED` and starts a new
+  recording for the same token after unmuting. The screen may turn off while a conversation waits
+  like that; the lock then ends it (F10). Mute is not saved: the permanent choice is the wake word
+  switch. `--toggle-mute` never starts the app.
