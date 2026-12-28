@@ -390,7 +390,9 @@ def test_cancelled_download_leaves_nothing(serve):
 
 def test_every_download_is_pinned():
     design = config.WAKE_WORD
-    assert {"cpython-312-x86_64-linux-gnu", "cpython-312-aarch64-linux-gnu"} <= set(design.engine)
+    # Ubuntu 24.04, 25.10 and 26.04
+    assert set(design.engine) == {f"cpython-{python}-{machine}-linux-gnu"
+                                  for python in (312, 313, 314) for machine in ("x86_64", "aarch64")}
     for abi, engine in design.engine.items():
         python, machine = abi.split("-")[1:3]
         names = [item.url.rsplit("/", 1)[1] for item in engine]

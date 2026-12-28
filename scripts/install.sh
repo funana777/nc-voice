@@ -352,7 +352,7 @@ do_uninstall() {
     fi
     if [[ -f "$DESKTOP_CACHE" ]]; then
         if in_manifest cache "$DESKTOP_CACHE" - \
-            && ! find "$APPS_DIR" -type f ! -path "$DESKTOP_CACHE" ! -path "$DESKTOP_FILE" -print -quit | grep -q .; then
+            && ! find "$APPS_DIR" -type f ! -name mimeinfo.cache ! -name "$APP_ID.desktop" -print -quit | grep -q .; then
             remove "$DESKTOP_CACHE"
         elif ((!DRY_RUN)) && command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true

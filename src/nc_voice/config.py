@@ -189,6 +189,61 @@ _TQDM_AND_SRT = (
     ),
 )
 
+_VOSK = {  # by processor
+    "x86_64": Download(
+        _PYPI + "fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/"
+        "vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl",
+        "25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f",
+        7_173_758,
+    ),
+    "aarch64": Download(
+        _PYPI + "a4/23/3130a69fa0bf4f5566a52e415c18cd854bf561547bb6505666a6eb1bb625/"
+        "vosk-0.3.45-py3-none-manylinux2014_aarch64.whl",
+        "54efb47dd890e544e9e20f0316413acec7f8680d04ec095c6140ab4e70262704",
+        2_368_543,
+    ),
+}
+# The only file that depends on the Python version. Ubuntu 24.04 has Python 3.12, 25.10 has 3.13,
+# 26.04 has 3.14.
+_CFFI = {
+    ("312", "x86_64"): Download(
+        _PYPI + "b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/"
+        "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
+        221_822,
+    ),
+    ("312", "aarch64"): Download(
+        _PYPI + "44/de/f98430906df1545ffde0d543dd124a7a439bc2cd32b36b9c53f805df7333/"
+        "cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+        "68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890",
+        222_389,
+    ),
+    ("313", "x86_64"): Download(
+        _PYPI + "95/95/86342356ff5953b3fb06f7ef7c5bee212d45e770abc7218d451b9148313c/"
+        "cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2",
+        221_824,
+    ),
+    ("313", "aarch64"): Download(
+        _PYPI + "37/6f/3b5ce4c3b2192d250f04908f2bfd91ef34552ec8f7716a5d4abdb8d67bb2/"
+        "cffi-2.1.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+        "f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125",
+        222_369,
+    ),
+    ("314", "x86_64"): Download(
+        _PYPI + "e9/02/4e7d553a7ac4b4238b38b3c1b80d486e9d4436f8d2acbf87a0997fe3f402/"
+        "cffi-2.1.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96",
+        221_525,
+    ),
+    ("314", "aarch64"): Download(
+        _PYPI + "67/b8/b42132ca113dc567d37684437b46ca1dafc885902b02a110a02d5b511857/"
+        "cffi-2.1.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+        "58acb8ab8e295e6c5ea12f888cbb13cf21511ef2a3303a23f4325c29d17fe5c1",
+        222_328,
+    ),
+}
+
 WAKE_WORD = WakeWordDesign(
     grammar=("hey next cloud", "[unk]"),
     phrase=("hey", "next", "cloud"),
@@ -208,36 +263,8 @@ WAKE_WORD = WakeWordDesign(
         41_205_931,
     ),
     engine={
-        "cpython-312-x86_64-linux-gnu": (
-            Download(
-                _PYPI + "fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/"
-                "vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl",
-                "25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f",
-                7_173_758,
-            ),
-            Download(
-                _PYPI + "b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/"
-                "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-                "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
-                221_822,
-            ),
-            *_TQDM_AND_SRT,
-        ),
-        "cpython-312-aarch64-linux-gnu": (
-            Download(
-                _PYPI + "a4/23/3130a69fa0bf4f5566a52e415c18cd854bf561547bb6505666a6eb1bb625/"
-                "vosk-0.3.45-py3-none-manylinux2014_aarch64.whl",
-                "54efb47dd890e544e9e20f0316413acec7f8680d04ec095c6140ab4e70262704",
-                2_368_543,
-            ),
-            Download(
-                _PYPI + "44/de/f98430906df1545ffde0d543dd124a7a439bc2cd32b36b9c53f805df7333/"
-                "cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
-                "68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890",
-                222_389,
-            ),
-            *_TQDM_AND_SRT,
-        ),
+        f"cpython-{python}-{machine}-linux-gnu": (_VOSK[machine], cffi, *_TQDM_AND_SRT)
+        for (python, machine), cffi in _CFFI.items()
     },
     vosk_version="0.3.45",
     sample_rate=16_000,

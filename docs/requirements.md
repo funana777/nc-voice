@@ -89,5 +89,5 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   `scripts/install-wakeword.sh` keeps working.
 - Wake-word tests need Vosk and the model (NC_VOICE_VOSK_SITE, NC_VOICE_VOSK_MODEL)
   and espeak-ng for synthetic speech. They skip when these are absent.
-- Target: Ubuntu 24.04 with GNOME 46, Wayland and X11.
+- Target: Ubuntu 24.04 (GNOME 46, Python 3.12) and 26.04 (Python 3.14), Wayland and X11.
 - The app talks to one Nextcloud server per user account.

@@ -15,7 +15,7 @@ So far, one person has tried it, on one computer. See [What has been tested](#wh
 
 ## What you need
 
-- Ubuntu 24.04 with the normal GNOME desktop
+- Ubuntu 24.04 or 26.04 with the normal GNOME desktop
 - A microphone and speakers
 - An account on a Nextcloud 35 or 36 server with the **Assistant** app
 - These four parts set up on that server (ask your admin):
@@ -312,7 +312,7 @@ Then go on with step 4 of [Install](#install).
 
 ### Another processor or Python version
 
-The download for "Hey Nextcloud" is made for Ubuntu 24.04 (Python 3.12) with an Intel, AMD or 64-bit ARM processor.
+The download for "Hey Nextcloud" is made for Ubuntu 24.04 to 26.04 (Python 3.12 to 3.14) with an Intel, AMD or 64-bit ARM processor.
 On another computer you can try this script. If you do not need the wake word, skip it.
 
 1. Install one more system package.
@@ -362,6 +362,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 - Recording and pause detection, with computer-made sound
 - The wake word, with a computer-made voice, also right after a real download
 - The install scripts, in a temporary home folder
+- All of this on Ubuntu 24.04 and 26.04
 
 **Not tested yet:**
 

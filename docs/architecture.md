@@ -296,7 +296,7 @@ WAKE_WORD = WakeWordDesign(grammar=("hey next cloud", "[unk]"), phrase=("hey", "
     model_name="vosk-model-small-en-us-0.15",
     model=Download("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip", sha256, size),
     engine={"cpython-312-x86_64-linux-gnu": (vosk, cffi, tqdm, srt),   # one Download each: url, sha256,
-            "cpython-312-aarch64-linux-gnu": (vosk, cffi, tqdm, srt)}, # exact size in bytes (F18)
+            ...},  # exact size in bytes (F18); Python 3.12, 3.13 and 3.14, each on x86_64 and aarch64
     vosk_version="0.3.45", sample_rate=16_000, chunk_ms=100, cooldown_ms=1500,
     mic_retry_s=(5, 15, 60))  # waits after microphone errors; the last one repeats
 
