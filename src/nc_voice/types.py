@@ -150,6 +150,7 @@ class ErrorKind(enum.Enum):
     ASSISTANT_DISABLED = "assistant_disabled"  # capabilities assistant.enabled == false
     ASSISTANT_NOT_INSTALLED = "assistant_not_installed"  # no assistant capability
     MIC_UNAVAILABLE = "mic_unavailable"
+    NOTHING_HEARD = "nothing_heard"  # the microphone works, but the user was never heard
     KEYRING = "keyring"  # could not read/write the GNOME keyring
     PROTOCOL = "protocol"  # response did not have the documented shape
     LOGIN_EXPIRED = "login_expired"  # Login Flow v2 not finished in 20 min

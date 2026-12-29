@@ -368,6 +368,9 @@ ERROR_MESSAGES = {
     ErrorKind.ASSISTANT_DISABLED: "The Assistant is turned off for your account on your server.",
     ErrorKind.ASSISTANT_NOT_INSTALLED: "The Assistant app is not installed on your server.",
     ErrorKind.MIC_UNAVAILABLE: "Microphone not available.",
+    ErrorKind.NOTHING_HEARD: (
+        "I did not hear anything. Is the right microphone selected, and is it loud enough?"
+    ),
     ErrorKind.KEYRING: "Could not use the keyring.",
     ErrorKind.PROTOCOL: "Unexpected answer from your server.",
     ErrorKind.LOGIN_EXPIRED: "The login took too long. Please try again.",

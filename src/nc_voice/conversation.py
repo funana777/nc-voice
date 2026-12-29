@@ -83,6 +83,7 @@ class Conversation:
         self._state = ConvState.IDLE
         self._token = 0
         self._session_id: int | None = None
+        self._heard = False  # the user has spoken in this conversation
         self._voice_turn = True  # False while a confirmation turn is running
         self._answer_shown = False  # of the running turn: its text came before its speech
         self._long_waits = 0  # of the running turn: how many of long_waits_ms have a timer
@@ -178,6 +179,7 @@ class Conversation:
 
     def _start(self, event: Toggle | Start) -> list[Effect]:
         self._state = ConvState.PREPARING
+        self._heard = False
         return [
             ConversationStarted(event.source),
             StopPlayback(),  # the end of the conversation before
@@ -207,7 +209,9 @@ class Conversation:
     def _recording_finished(self, result: RecordResult, path: Path | None) -> list[Effect]:
         token = self._next_token()
         if result is RecordResult.NO_SPEECH:
-            return self._end(EndReason.NO_SPEECH)
+            if self._heard:
+                return self._end(EndReason.NO_SPEECH)  # the user has finished
+            return self._fail(AppError(ErrorKind.NOTHING_HEARD, config.ERROR_MESSAGES[ErrorKind.NOTHING_HEARD]))
         if result is RecordResult.CANCELLED:
             return self._end(EndReason.USER_STOP)
         if result is RecordResult.ERROR or path is None:
@@ -215,6 +219,7 @@ class Conversation:
             return self._fail(AppError(kind, config.ERROR_MESSAGES[kind]))
         assert self._session_id is not None
         self._state = ConvState.THINKING
+        self._heard = True
         self._voice_turn = True
         self._answer_shown = False
         self._long_waits = 0

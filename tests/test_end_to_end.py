@@ -295,6 +295,16 @@ def whole_turn_works(world: World) -> None:
 
 
 # ---- the normal conversation ------------------------------------------------
+def test_a_silent_microphone_is_an_error_and_the_next_conversation_works(make_world):
+    world = make_world()
+    world.start()
+    reason, error = world.until_ended()
+    assert (reason, error.kind) == (EndReason.ERROR, ErrorKind.NOTHING_HEARD)
+    assert world.audio.earcons == [Earcon.ERROR] and world.stages()[-1] is Stage.ERROR
+    assert world.nc.files == {} and world.local_audio() == []  # silence is not uploaded
+    whole_turn_works(world)
+
+
 def test_two_turns_that_end_with_silence(make_world):
     world = make_world(turn_script=[
         turn("You have two meetings.", transcript="What is on my calendar?"),

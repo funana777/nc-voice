@@ -15,6 +15,8 @@ WAV, MP3 = Path("/tmp/u.wav"), Path("/tmp/a.mp3")
 ACTION = PendingAction("Create event", None, {}, {})
 ERR = AppError(ErrorKind.SERVER, "Server error")
 MIC_ERR = AppError(ErrorKind.MIC_UNAVAILABLE, "Microphone not available.")
+NOTHING_HEARD = AppError(
+    ErrorKind.NOTHING_HEARD, "I did not hear anything. Is the right microphone selected, and is it loud enough?")
 SID = 7
 AUDIO = make_turn_result(answer_audio_path=MP3)
 AUDIO_ACTIONS = make_turn_result(answer_audio_path=MP3, pending_actions=(ACTION,))
@@ -107,7 +109,7 @@ ROWS = {
     "max-length": ("listening", recorded(RecordResult.MAX_LENGTH, WAV), SUBMIT, S.THINKING, 3),
     "speech-ended-no-file": ("listening", recorded(RecordResult.SPEECH_ENDED), fail(MIC_ERR), S.IDLE, 3),
     "max-length-no-file": ("listening", recorded(RecordResult.MAX_LENGTH), fail(MIC_ERR), S.IDLE, 3),
-    "no-speech": ("listening", recorded(RecordResult.NO_SPEECH), end(EndReason.NO_SPEECH), S.IDLE, 3),
+    "nothing-heard": ("listening", recorded(RecordResult.NO_SPEECH), fail(NOTHING_HEARD), S.IDLE, 3),
     "mic-error": ("listening", recorded(RecordResult.ERROR), fail(MIC_ERR), S.IDLE, 3),
     "mic-cancelled": ("listening", recorded(RecordResult.CANCELLED), end(EndReason.USER_STOP), S.IDLE, 3),
     "answer-audio": ("thinking", TurnDone(3, AUDIO), [*SAID, SetStage(Stage.SPEAKING), PlayAnswer(4, MP3)],
@@ -236,6 +238,16 @@ def test_three_turns_use_one_session_and_then_silence_ends():
         assert machine.handle(PlaybackFinished(machine.token, PlaybackResult.EOS)) == listen(machine.token)
     assert sessions == [SID] * 3
     assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == end(EndReason.NO_SPEECH)
+
+
+def test_silence_after_a_question_is_a_normal_end_and_counts_per_conversation():
+    machine = machine_in("answered")
+    machine.handle(TurnDone(machine.token, make_turn_result()))  # text only: the microphone opens again
+    assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == end(EndReason.NO_SPEECH)
+    machine.handle(Start(StartSource.WINDOW))
+    machine.handle(PrepareDone(machine.token, SID))
+    machine.handle(SpeechStarted(machine.token))  # a noise that was no speech after all
+    assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == fail(NOTHING_HEARD)
 
 
 def test_new_conversation_does_not_inherit_pending_actions():
