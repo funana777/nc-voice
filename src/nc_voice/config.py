@@ -302,7 +302,7 @@ STAGES = {
         "Ready", "Press the shortcut to start talking.", "io.github.funana777.NCVoice-symbolic", False
     ),
     Stage.STARTING: StageInfo(
-        "Starting", "Connecting to your Nextcloud…", "network-transmit-receive-symbolic", False
+        "Starting", "One moment…", "network-transmit-receive-symbolic", False
     ),
     Stage.LISTENING: StageInfo(
         "Listening", "Speak now. Press Esc to stop.", "audio-input-microphone-symbolic", True

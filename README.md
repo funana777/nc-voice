@@ -318,7 +318,7 @@ It lists what it kept, for example your settings and the download for "Hey Nextc
 | "The certificate of your server is not trusted." | See [Server with its own certificate](#server-with-its-own-self-signed-certificate). |
 | "Your login is no longer valid." | Log in again. |
 | "Microphone not available." | Ubuntu Settings > Sound > Input: choose your microphone. Speak: the bar must move. |
-| "I did not hear anything." | You were quiet for 8 seconds, or NC Voice could not hear you. Same place: turn the input volume up. Quiet voices can be missed. |
+| "I did not hear anything." | You were quiet for 8 seconds, or NC Voice could not hear you. Same place: turn the input volume up. Quiet voices can be missed. If it happens again, start NC Voice in the Terminal as described below: the lines with "Recording" say how loud you were. |
 | It never notices that you stopped | Move away from the noise, or use a headset. |
 | You hear a soft sound, never a phrase | Is **Say a short phrase while you wait** on in the settings? Then quit NC Voice, start it again and wait a minute. |
 | Text appears, but no voice | Check your volume. If it stays silent, ask your admin about text to speech. |
@@ -403,6 +403,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 - A real screen reader
 - The mute shortcut **Alt+Super+M** on a real desktop
 - The message "I did not hear anything." on a real desktop
+- Speaking at once, while your server still gets ready, on a real desktop
 - Mute during a call in another app
 - "Hey Nextcloud" on a computer with an ARM processor
 

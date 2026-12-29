@@ -66,6 +66,8 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   A conversation waits, and the window shows the stage Muted. Mute is not saved.
 - **Screen lock.** While the screen is locked, the microphone is off, also for the wake word.
   Locking ends a conversation.
+- **Listen at once.** The microphone opens as soon as a conversation starts, not when the server has answered.
+  So a command right after "Hey Nextcloud" is not lost. It is sent only when the server is ready.
 - **Nothing heard.** If the user is not heard at all in a conversation, the app says so after 8 seconds and
   asks to check the microphone. After at least one question, silence is the normal end.
 - **Confirming an action.** The app asks before the Assistant does something that needs a

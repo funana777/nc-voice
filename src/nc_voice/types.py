@@ -32,7 +32,7 @@ class Stage(enum.Enum):
     """What the window and the tray show. Texts/icons: ``config.STAGES``."""
 
     IDLE = "idle"
-    STARTING = "starting"  # checking the server, creating the chat session
+    STARTING = "starting"  # until the microphone opens; the server is prepared beside the first recording
     LISTENING = "listening"  # microphone on
     MUTED = "muted"  # it would listen, but the user muted the microphone
     THINKING = "thinking"  # upload, generate, poll, download
@@ -45,7 +45,6 @@ class ConvState(enum.Enum):
     """States of the pure conversation state machine (conversation.py)."""
 
     IDLE = "idle"
-    PREPARING = "preparing"
     LISTENING = "listening"
     THINKING = "thinking"
     SPEAKING = "speaking"

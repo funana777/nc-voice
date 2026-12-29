@@ -193,6 +193,56 @@ def test_failing_observer_does_not_stop_the_others(caplog):
     assert "observer bug" in caplog.text
 
 
+# --- the microphone does not wait for the server ------------------------------------------
+
+
+def test_what_is_said_while_the_session_is_created_is_sent_afterwards():
+    app = App(runner=DeferredRunner())
+    app.start()
+    assert app.audio.mic_open and app.stages == [Stage.STARTING, Stage.LISTENING]
+    app.speak()
+    assert app.stages[-1] is Stage.THINKING and app.audio.earcons == [Earcon.GOT_IT]
+    recording, = app.temp_files()
+    assert app.backend.count("run_voice_turn") == 0
+    app.runner.run_all()
+    turns = [c for c in app.backend.calls if c[0] == "run_voice_turn"]
+    assert len(turns) == 1 and recording in str(turns[0])
+    assert app.temp_files() == [] and app.observer.args_of("assistant_text") == [("You have one meeting.",)]
+
+
+@pytest.mark.parametrize("spoken", [False, True])
+@pytest.mark.parametrize("end", ["stop", "failed", "logout"])
+def test_nothing_is_kept_or_sent_if_the_session_never_comes(spoken, end):
+    check = make_server_check(missing=[ServerPart.TEXT_TO_SPEECH])
+    app = App(runner=DeferredRunner(), backend=FakeAssistantBackend(server_check=check))
+    app.start()
+    if spoken:
+        app.speak()
+    if end == "stop":
+        app.handle(ESC)
+    elif end == "logout":
+        app.controller.set_backend(None)
+    if end != "failed":
+        assert not app.audio.mic_open and app.temp_files() == []  # at once
+    app.runner.run_all()
+    assert app.ended == [EndReason.ERROR if end == "failed" else EndReason.USER_STOP]
+    assert not app.audio.mic_open and app.temp_files() == [] and app.audio.violations == []
+    assert app.backend.count("create_session") == app.backend.count("run_voice_turn") == 0
+
+
+def test_mute_while_the_session_is_created():
+    app = App(runner=DeferredRunner())
+    app.start()
+    app.controller.set_muted(True)
+    assert not app.audio.mic_open and app.stages[-1] is Stage.MUTED
+    app.runner.run_all()
+    assert not app.audio.mic_open and app.state is ConvState.LISTENING
+    app.controller.set_muted(False)
+    app.speak()
+    app.runner.run_all()
+    assert app.backend.count("run_voice_turn") == 1 and app.audio.violations == []
+
+
 # --- the log ------------------------------------------------------------------------------
 
 
@@ -502,14 +552,14 @@ def not_installed():
      config.ERROR_MESSAGES[ErrorKind.ASSISTANT_DISABLED]),
     (not_installed(), ErrorKind.ASSISTANT_NOT_INSTALLED, "The Assistant app is not installed on your server."),
 ])
-def test_server_that_is_not_ready_never_opens_the_microphone(check, kind, message):
+def test_server_that_is_not_ready_closes_the_microphone_and_gets_nothing(check, kind, message):
     app = App(backend=FakeAssistantBackend(server_check=check))
     app.start()
     error = app.observer.args_of("error")[0][0]
     assert (error.kind, error.message) == (kind, message)
-    assert Stage.LISTENING not in app.stages
-    assert app.audio.earcons == [Earcon.ERROR]
-    assert app.backend.count("create_session") == 0
+    assert not app.audio.mic_open and app.temp_files() == []
+    assert app.audio.earcons == [Earcon.ERROR] and app.audio.violations == []
+    assert app.backend.count("create_session") == app.backend.count("run_voice_turn") == 0
     app.start()  # a failed check is not cached
     assert app.backend.count("check_server") == 2
 
@@ -781,10 +831,8 @@ def test_the_wake_word_gets_a_sound_when_the_user_can_speak():
     runner = DeferredRunner()
     app = App(runner=runner)
     wake(app)
-    assert app.audio.earcons == []  # the server is asked first: too early to speak
-    runner.run_all()
     assert app.audio.earcons == [Earcon.AWAKE] and not app.audio.mic_open
-    app.quiet()
+    app.quiet()  # the server has not answered yet, but the user can speak
     assert app.audio.mic_open and app.audio.violations == []
     app.speak()  # text-only answer
     runner.run_all()
@@ -809,11 +857,12 @@ def test_with_a_screen_reader_the_wake_word_gets_one_sound_not_two():
     assert app.audio.mic_open and app.audio.earcons[-1] is Earcon.LISTENING
 
 
-def test_no_wake_sound_when_the_conversation_cannot_start():
+def test_after_the_wake_sound_an_error_when_the_conversation_cannot_start():
     app = App(login=False)
     wake(app)
     app.quiet()
-    assert app.audio.earcons == [Earcon.ERROR] and not app.audio.mic_open
+    assert app.audio.earcons == [Earcon.AWAKE, Earcon.ERROR]
+    assert not app.audio.mic_open and Stage.LISTENING not in app.stages
 
 
 def test_stop_during_the_wake_sound():
@@ -1229,22 +1278,22 @@ def test_unmute_during_a_sound_waits_for_its_end():
     assert app.audio.mic_open and app.audio.violations == []
 
 
-def test_muted_before_the_microphone_opened_the_wake_sound_comes_after_unmuting():
+def test_muted_before_the_microphone_opened_the_wake_sound_comes_again_after_unmuting():
     runner = DeferredRunner()
     app = App(runner=runner)
     wake(app)
     app.controller.set_muted(True)
     runner.run_all()
     app.quiet()
-    assert app.audio.earcons == [] and app.stages[-1] is Stage.MUTED  # the user cannot speak yet
+    assert not app.audio.mic_open and app.stages[-1] is Stage.MUTED  # the user cannot speak yet
     app.controller.set_muted(False)
-    assert app.audio.earcons == [Earcon.AWAKE]
+    assert app.audio.earcons == [Earcon.AWAKE] * 2
     app.quiet()
     assert app.audio.mic_open
     app.controller.set_muted(True)
     app.controller.set_muted(False)
     app.quiet()
-    assert app.audio.mic_open and app.audio.earcons == [Earcon.AWAKE]
+    assert app.audio.mic_open and app.audio.earcons == [Earcon.AWAKE] * 2
 
 
 def test_unmute_plays_the_listening_sound_again():

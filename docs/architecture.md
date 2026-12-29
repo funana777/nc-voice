@@ -315,7 +315,7 @@ REQUIRED_PARTS = (ServerPart.SPEECH_TO_TEXT, ServerPart.CHAT_MODEL, ServerPart.T
 
 STAGES = {
     Stage.IDLE:       StageInfo("Ready", "Press the shortcut to start talking.", "io.github.funana777.NCVoice-symbolic", False),
-    Stage.STARTING:   StageInfo("Starting", "Connecting to your Nextcloud…", "network-transmit-receive-symbolic", False),
+    Stage.STARTING:   StageInfo("Starting", "One moment…", "network-transmit-receive-symbolic", False),
     Stage.LISTENING:  StageInfo("Listening", "Speak now. Press Esc to stop.", "audio-input-microphone-symbolic", True),
     Stage.MUTED:      StageInfo("Muted", "Unmute to go on talking. Press Esc to stop.", "io.github.funana777.NCVoice-muted-symbolic", False),
     Stage.THINKING:   StageInfo("Thinking", "Got it. The Assistant is working on it.", "content-loading-symbolic", False),
@@ -1261,17 +1261,19 @@ Notation: "tok+" means increment the token and use the new value in the effects 
 follow. "END(r)" is the sequence `[StopPlayback(), PlayEarcon(GOODBYE), SetStage(IDLE), ConversationEnded(r)]`.
 "FAIL(e)" is `[ShowError(e), PlayEarcon(ERROR), SetStage(ERROR), ConversationEnded(ERROR, e)]`.
 After END and FAIL the state is IDLE and `session_id` is None. Events with a stale token
-are ignored in every state; so are events not listed for a state.
+are ignored in every state; so are events not listed for a state. `PrepareConversation` runs beside the
+first recording, so its events have a token of their own, "ptok". While it runs, END and FAIL start with
+`CancelNetwork()`.
 
 | State | Event | Guard | Effects (in order) | Next |
 |---|---|---|---|---|
-| IDLE | `Toggle(src)` / `Start(src)` | — | tok+; `ConversationStarted(src)`, `StopPlayback()`, `SetStage(STARTING)`, `PrepareConversation(tok)` | PREPARING |
+| IDLE | `Toggle(src)` / `Start(src)` | — | tok+; `ConversationStarted(src)`, `StopPlayback()`, `SetStage(STARTING)`, `PrepareConversation(tok)`; tok+; `SetStage(LISTENING)`, `StartRecording(tok)` (F24) | LISTENING |
 | IDLE | `Stop` | — | `StopPlayback()`: after an error, a phrase may still be playing | IDLE |
-| PREPARING | `PrepareDone(tok, sid)` | — | store sid; tok+; `SetStage(LISTENING)`, `StartRecording(tok)` | LISTENING |
-| PREPARING | `PrepareFailed(tok, e)` | — | FAIL(e) (missing parts: e.kind MISSING_PARTS, the message names the parts; nothing starts) | IDLE |
-| PREPARING | `Stop` / `Toggle` | — | tok+; `CancelNetwork()`, END(USER_STOP) | IDLE |
+| LISTENING | `PrepareDone(ptok, sid)` | first recording still runs | store sid | LISTENING |
+| THINKING | `PrepareDone(ptok, sid)` | the recording waits (`unsent_recording`) | store sid; `SubmitTurn(tok, sid, path)` | THINKING |
+| LISTENING, THINKING | `PrepareFailed(ptok, e)` | — | `CancelRecording()` if LISTENING; tok+; FAIL(e) (missing parts: e.kind MISSING_PARTS, the message names the parts; nothing is sent) | IDLE |
 | LISTENING | `SpeechStarted(tok)` | — | `SetStage(LISTENING, speech_detected=True)` | LISTENING |
-| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)`, `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` | THINKING |
+| LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)` (without a session yet: the recording waits for `PrepareDone`), `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` | THINKING |
 | THINKING | `TimerFired(LONG_WAIT, tok)` | — | `SayPhrase(STILL_WORKING)`, and the timer for the next of `design.long_waits_ms`, if any. The timer is never cancelled by the machine: after the turn its token is stale | THINKING |
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, None)` | — | same as the ERROR row (a contract violation must not leave the machine in LISTENING with the mic closed) | IDLE |
 | LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | the user has spoken in this conversation | tok+; END(NO_SPEECH): silence ends the conversation with the goodbye earcon | IDLE |
@@ -1309,7 +1311,8 @@ Invariants (tested):
 - Every conversation starts with `ConversationStarted` and ends with exactly one
   `ConversationEnded`.
 - Esc, the hotkey and the tray all stop and end the conversation in every non-idle state.
-- "Missing server parts" never reaches LISTENING.
+- Nothing is sent before the server parts are checked and the chat session exists. If that fails, the
+  recording is thrown away (F24).
 
 ---
 
@@ -1324,12 +1327,12 @@ Headers on every call: Basic auth `login_name:app_password`, `OCS-APIRequest: tr
 Also after login and at app start, with the switch on: the speech for every missing or old
 phrase (F16), with the same three calls as in F11.
 
-**Once per conversation, in PREPARING** (worker, `Controller._prepare`):
+**Once per conversation, beside the first recording** (worker, `Controller._prepare`):
 
 1. `GET B/cloud/capabilities`: check `assistant.enabled` (contract §7.1). This and step 2
    are skipped if the cached check is younger than 600 s and was OK.
 2. `GET B/taskprocessing/tasktypes`: all five `config.REQUIRED_PARTS` must be keys (§7.2, D3).
-   Otherwise `MissingPartsError`, the window names each missing part, and nothing starts.
+   Otherwise `MissingPartsError`, the window names each missing part, the recording is thrown away, and nothing is sent (F24).
 3. `PUT B/apps/assistant/chat/new_session {"title":"NC Voice 2026-12-24 10:15"}` gives
    `session.id`. **One new session per conversation**; it is never reused.
 
@@ -1483,7 +1486,7 @@ with `file_id`; Basic auth; `OCS-APIRequest`.
 | `tests/test_config.py` | WP1 | All names in 4.1 exist with the stated values. Every `Stage` has a `StageInfo`, every `Earcon` a spec, every `ErrorKind` a message, every `TrayState` an entry, every `ServerPart` a missing message. XDG functions honour env vars. `make_app_error` mapping (TaskFailed with and without a user message, MissingParts, unknown exception → INTERNAL without secrets). `session_title`. No gi import (`"gi" not in sys.modules` after a fresh-interpreter import of config, conversation, settings and cleanup; run as a subprocess). |
 | `tests/test_settings.py` | WP1 | Defaults when the file is missing or corrupt; round trip; mode 0600; atomic (no partial file on a simulated crash); refuses appPassword; `clear_account` keeps `wake_word_enabled`. |
 | `tests/test_worker.py` | WP1 | `submit` delivers the result and the exception on the main thread (GLib.MainLoop, `threading.current_thread()` check); GLibScheduler `call_later`/`cancel`/`call_every`. |
-| `tests/test_conversation.py` | WP1 | **One parametrised case per row of the section 5 table**, plus scenarios: three-turn happy path; no speech in the first turn → FAIL(NOTHING_HEARD) (F21); no speech in the third turn; Stop in each state (right cancel effect, then END); stale tokens ignored in each state; MAX_LENGTH submits; mic error → FAIL(MIC_UNAVAILABLE); missing parts never reach LISTENING; audio plus actions → SPEAKING then CONFIRMING; actions only → CONFIRMING; confirm → text-only answer → LISTENING; Cancel / Esc / timeout end without SubmitConfirmation; empty answer → TEXT_EMPTY_ANSWER; the invariants (mic only in LISTENING, exactly one ConversationEnded). |
+| `tests/test_conversation.py` | WP1 | **One parametrised case per row of the section 5 table**, plus scenarios: three-turn happy path; no speech in the first turn → FAIL(NOTHING_HEARD) (F21); no speech in the third turn; Stop in each state (right cancel effect, then END); stale tokens ignored in each state; MAX_LENGTH submits; mic error → FAIL(MIC_UNAVAILABLE); missing parts end the first recording and nothing is submitted; a recording that ends before the session exists is submitted by `PrepareDone`; audio plus actions → SPEAKING then CONFIRMING; actions only → CONFIRMING; confirm → text-only answer → LISTENING; Cancel / Esc / timeout end without SubmitConfirmation; empty answer → TEXT_EMPTY_ANSWER; the invariants (mic only in LISTENING, exactly one ConversationEnded). |
 | `tests/test_plaintext.py` | WP1 | F11 to F13: markers removed; names, calculations, lists, addresses, file patterns and code not damaged; text for speech (addresses, emoji, tables, cut at a sentence end); strange long text is not slow; action names. |
 | `tests/test_controller.py` | WP1 | Executes effects against the fakes: observer order; synchronous mic error inside `start_recording` is queued, not nested; recording file deleted after submit success *and* failure; answer file deleted after playback, for a stale TurnDone, and for Stop during THINKING; ledger entry added when the upload succeeded but generate failed; server check cached for 600 s and re-checked after an AUTH error; `CancelNetwork` sets the job's event; leftover temp files deleted at construction; `set_backend(None)` while active → END(USER_STOP). |
 | `tests/test_phrases.py` | WP1 | `PhraseCache`: fetched once, 0600/0700, order of the phrases, refresh after 30 days, failures, damaged files, logout and account switch while fetching. How phrases play (F14, F15) is in `test_controller.py`, `test_app.py` and `test_end_to_end.py`. |
@@ -1654,12 +1657,12 @@ Notes for parallel work:
   window acts once per press of Ctrl+M. GNOME repeats custom shortcuts, so an unmute within
   `MUTE_REPEAT_S` after the last `--toggle-mute` is ignored; a mute never is.
 - **F20 (sound after the wake word):** a conversation that the wake word started plays `Earcon.AWAKE`, a soft
-  plop, right before the microphone opens for the first time. It means "you can speak now", so it does not play
-  at the detection: the server check and the new chat session come first, and nothing is recorded in that time.
+  plop, right before the microphone opens for the first time. It means "you can speak now". It does not wait
+  for the server (F24).
   It is a job of the `Controller`, like `listening_cue`: only the `Controller` knows when the microphone really
   opens (F9, F19). It plays once, not at later turns, and not after a shortcut or a click. With a screen reader it replaces
-  the first `LISTENING`. If the app was muted in between, it plays after unmuting. If the conversation
-  cannot start, only the error sound plays.
+  the first `LISTENING`. If the app was muted in between, it plays again after unmuting. If the conversation
+  cannot start, the error sound follows it.
 - **F21 (nothing heard):** silence means two things. After a question it is how the user ends a conversation.
   Before the first one it usually means that the microphone is wrong or too quiet, and ending with the goodbye sound
   would hide that. So `Conversation` remembers whether a recording with speech was submitted since the
@@ -1672,3 +1675,10 @@ Notes for parallel work:
   deliver sound, the loudest level and the level at which speech started, at first and at the end. It also says
   how long after the start of the conversation the microphone opened, and why the conversation ended.
   Never what was said. A loudest level of -120 dB is digital silence: a muted or wrong input.
+- **F24 (listen at once):** the microphone opens as soon as a conversation starts, and the server check
+  and the chat session run beside the first recording. Before, whatever the user said until the server had
+  answered was lost, which is easy to do right after "Hey Nextcloud". There is no PREPARING state any more.
+  - The recording stays on this computer until the session exists. If the server is not ready, or the user stops,
+    it is deleted and never sent.
+  - The price: with a server that is not ready, the microphone can be open for a moment before the error shows.
+  - Still not heard: what is said before the wake word is recognised and the microphone has opened again.

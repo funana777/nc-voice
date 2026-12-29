@@ -261,7 +261,7 @@ class Controller:
         for effect in effects:
             self._run(effect)
         # Files that nobody took over (the conversation was stopped in the meantime).
-        if isinstance(event, RecordingFinished) and event.path is not None:
+        if isinstance(event, RecordingFinished) and event.path not in (None, self._machine.unsent_recording):
             if not any(isinstance(e, SubmitTurn) and e.audio_path == event.path for e in effects):
                 self._unlink(event.path)
         elif isinstance(event, TurnDone) and event.result.answer_audio_path is not None:

@@ -294,6 +294,20 @@ def whole_turn_works(world: World) -> None:
     assert world.local_audio() == []
 
 
+# ---- the microphone does not wait for the server -------------------------------
+def test_a_command_right_after_the_start_is_not_lost_on_a_slow_server(make_world):
+    world = make_world(turn_script=[turn("Hello.")])
+    with world.nc.lock:  # the server answers only after the user has finished talking
+        world.start()
+        world.say_something()
+        world.until(lambda: Stage.THINKING in world.stages(), "thinking")
+        assert len(world.local_audio()) == 1 and world.nc.files == {}
+    world.until(lambda: ("Hello.",) in world.args_of("assistant_text"), "the answer")
+    assert len(world.nc.files) == len(world.nc.sessions) == 1
+    assert world.until_ended() == (EndReason.NO_SPEECH, None)
+    assert world.local_audio() == []
+
+
 # ---- the normal conversation ------------------------------------------------
 def test_a_silent_microphone_is_an_error_and_the_next_conversation_works(make_world):
     world = make_world()
@@ -492,18 +506,18 @@ def test_a_page_instead_of_a_phrase_is_not_saved(make_world):
 
 # ---- stopping ----------------------------------------------------------------
 @pytest.mark.parametrize("stage", [
-    ConvState.PREPARING, ConvState.LISTENING, ConvState.THINKING, ConvState.SPEAKING, ConvState.CONFIRMING,
+    "preparing", ConvState.LISTENING, ConvState.THINKING, ConvState.SPEAKING, ConvState.CONFIRMING,
 ])
 def test_stop_in_each_stage(make_world, stage):
     world = make_world(turn_script=[
         turn(ms=5000) if stage is ConvState.SPEAKING else turn(pending_actions=[CALENDAR]),
     ])
     nc = world.nc
-    if stage is ConvState.PREPARING:
+    if stage == "preparing":
         with nc.lock:  # the server does not answer yet
             world.start()
-            world.wait(100)
-            assert world.controller.state is stage
+            world.listening()
+            assert world.controller._machine.session_id is None
             world.controller.handle(ESC)
             assert world.args_of("conversation_ended") == [(EndReason.USER_STOP, None)]
     else:
@@ -535,7 +549,7 @@ def test_stop_in_each_stage(make_world, stage):
     assert world.local_audio() == []
     assert len(world.args_of("conversation_ended")) == 1 and world.stages()[-1] is Stage.IDLE
 
-    if stage is ConvState.PREPARING:
+    if stage == "preparing":
         assert nc.sessions == {}
     if stage is ConvState.LISTENING:
         assert nc.files == {}
@@ -553,14 +567,14 @@ def test_stop_in_each_stage(make_world, stage):
 
 # ---- a server that is not ready -----------------------------------------------
 @pytest.mark.parametrize("part", list(ServerPart), ids=lambda part: part.name.lower())
-def test_a_missing_server_part_is_named_and_nothing_starts(make_world, part):
+def test_a_missing_server_part_is_named_and_nothing_is_sent(make_world, part):
     world = make_world(task_types={p.value for p in ServerPart} - {part.value})
     world.start()
     reason, error = world.until_ended()
     assert reason is EndReason.ERROR and error.missing == (part,)
     assert error.message == config.MISSING_PART_MESSAGES[part]
     assert world.args_of("error") == [(error,)]
-    assert world.mics.pipelines == [] and world.nc.sessions == {}
+    assert world.mics.open() == [] and world.nc.sessions == {} and world.nc.files == {}
     assert world.audio.earcons == [Earcon.ERROR]
 
 
@@ -573,7 +587,7 @@ def test_no_assistant(make_world, server, kind):
     world.start()
     _, error = world.until_ended()
     assert (error.kind, error.message) == (kind, config.ERROR_MESSAGES[kind])
-    assert world.mics.pipelines == [] and world.nc.sessions == {}
+    assert world.mics.open() == [] and world.nc.sessions == {}
 
 
 # ---- confirmation --------------------------------------------------------------
@@ -687,7 +701,7 @@ def test_server_cannot_be_reached(make_world):
     world.controller.set_backend(client, server="http://127.0.0.1:9", user_id="alice")  # nothing listens there
     world.start()
     _, error = world.until_ended()
-    assert error.kind is ErrorKind.NETWORK and world.mics.pipelines == []
+    assert error.kind is ErrorKind.NETWORK and world.mics.open() == []
 
 
 # ---- 48 hours ---------------------------------------------------------------------

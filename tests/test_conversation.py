@@ -41,6 +41,9 @@ def ask(tok, *actions):
             PlayEarcon(Earcon.ATTENTION), StartTimer(TimerKind.CONFIRM_TIMEOUT, 60_000, tok)]
 
 
+PREPARE = 1  # the token of PrepareConversation; the first recording runs beside it with token 2
+
+
 # Ways into each situation. Every step uses the machine's current token.
 def _with_token(cls, *args):
     return lambda m: cls(m.token, *args)
@@ -50,7 +53,8 @@ TO = {
     "idle": [],
     "preparing": [lambda m: Toggle(StartSource.HOTKEY)],
 }
-TO["listening"] = [*TO["preparing"], _with_token(PrepareDone, SID)]
+TO["unsent"] = [*TO["preparing"], _with_token(RecordingFinished, RecordResult.SPEECH_ENDED, WAV)]
+TO["listening"] = [*TO["preparing"], lambda m: PrepareDone(m._prepare_token, SID)]
 TO["thinking"] = [*TO["listening"], _with_token(RecordingFinished, RecordResult.SPEECH_ENDED, WAV)]
 TO["speaking"] = [*TO["thinking"], _with_token(TurnDone, AUDIO)]
 TO["speaking_actions"] = [*TO["thinking"], _with_token(TurnDone, AUDIO_ACTIONS)]
@@ -63,14 +67,16 @@ TO["answered_confirm"] = [*TO["thinking_confirm"], _with_token(AnswerReceived, N
 def machine_in(situation):
     machine = Conversation()
     for step in TO[situation]:
-        assert machine.handle(step(machine))
+        event = step(machine)
+        assert machine.handle(event) or (isinstance(event, PrepareDone) and machine.session_id == SID)
     return machine
 
 
-TOKENS = {"idle": 0, "preparing": 1, "listening": 2, "thinking": 3, "speaking": 4, "speaking_actions": 4,
+TOKENS = {"idle": 0, "preparing": 2, "unsent": 3, "listening": 2, "thinking": 3, "speaking": 4, "speaking_actions": 4,
           "confirming": 4, "thinking_confirm": 5, "answered": 3, "answered_confirm": 5}
 CANCEL = {
-    "preparing": [CancelNetwork()],
+    "preparing": [CancelRecording(), CancelNetwork()],
+    "unsent": [CancelNetwork()],
     "listening": [CancelRecording()],
     "thinking": [CancelNetwork()],
     "speaking": [],
@@ -93,17 +99,29 @@ SUBMIT = [SayPhrase(Phrase.GOT_IT), SetStage(Stage.THINKING), SubmitTurn(3, SID,
 
 ROWS = {
     "idle-toggle": ("idle", Toggle(StartSource.TRAY), [ConversationStarted(StartSource.TRAY), StopPlayback(),
-                    SetStage(Stage.STARTING), PrepareConversation(1)], S.PREPARING, 1),
+                    SetStage(Stage.STARTING), PrepareConversation(1), *listen(2)], S.LISTENING, 2),
     "idle-start": ("idle", Start(StartSource.WAKE_WORD), [ConversationStarted(StartSource.WAKE_WORD), StopPlayback(),
-                   SetStage(Stage.STARTING), PrepareConversation(1)], S.PREPARING, 1),
+                   SetStage(Stage.STARTING), PrepareConversation(1), *listen(2)], S.LISTENING, 2),
     "idle-stop": ("idle", Stop(StopSource.ESCAPE), [StopPlayback()], S.IDLE, 0),  # a phrase after an error
     # The timer is never cancelled: after the turn its token is old.
     **{f"long-wait-{s}": (s, TimerFired(TimerKind.LONG_WAIT, TOKENS[s]), [SayPhrase(Phrase.STILL_WORKING),
                           StartTimer(TimerKind.LONG_WAIT, 15_000, TOKENS[s])], S.THINKING, TOKENS[s])
        for s in ("thinking", "thinking_confirm", "answered", "answered_confirm")},
     "long-wait-too-late": ("speaking", TimerFired(TimerKind.LONG_WAIT, 3), [], S.SPEAKING, 4),
-    "prepare-done": ("preparing", PrepareDone(1, SID), listen(2), S.LISTENING, 2),
-    "prepare-failed": ("preparing", PrepareFailed(1, ERR), fail(ERR), S.IDLE, 1),
+    # The first recording and the preparation run side by side. The later one of the two sends the turn.
+    "prepare-done": ("preparing", PrepareDone(PREPARE, SID), [], S.LISTENING, 2),
+    "prepare-failed": ("preparing", PrepareFailed(PREPARE, ERR), [CancelRecording(), *fail(ERR)], S.IDLE, 3),
+    "speech-ended-first": ("preparing", recorded(RecordResult.SPEECH_ENDED, WAV),
+                           [SayPhrase(Phrase.GOT_IT), SetStage(Stage.THINKING),
+                            StartTimer(TimerKind.LONG_WAIT, 15_000, 3)], S.THINKING, 3),
+    "then-prepare-done": ("unsent", PrepareDone(PREPARE, SID), [SubmitTurn(3, SID, WAV)], S.THINKING, 3),
+    "then-prepare-failed": ("unsent", PrepareFailed(PREPARE, ERR), fail(ERR), S.IDLE, 4),
+    "long-wait-for-the-session": ("unsent", TimerFired(TimerKind.LONG_WAIT, 3), [SayPhrase(Phrase.STILL_WORKING),
+                                  StartTimer(TimerKind.LONG_WAIT, 15_000, 3)], S.THINKING, 3),
+    "nothing-heard-while-preparing": ("preparing", recorded(RecordResult.NO_SPEECH),
+                                      [CancelNetwork(), *fail(NOTHING_HEARD)], S.IDLE, 3),
+    "mic-error-while-preparing": ("preparing", recorded(RecordResult.ERROR), [CancelNetwork(), *fail(MIC_ERR)],
+                                  S.IDLE, 3),
     "speech-started": ("listening", SpeechStarted(2), [SetStage(Stage.LISTENING, True)], S.LISTENING, 2),
     "speech-ended": ("listening", recorded(RecordResult.SPEECH_ENDED, WAV), SUBMIT, S.THINKING, 3),
     "max-length": ("listening", recorded(RecordResult.MAX_LENGTH, WAV), SUBMIT, S.THINKING, 3),
@@ -189,7 +207,7 @@ def test_transition_table(situation, event, effects, state, token):
 
 def token_events(token):
     return [
-        PrepareDone(token, 99), PrepareFailed(token, ERR), SpeechStarted(token),
+        SpeechStarted(token),
         *(RecordingFinished(token, r, WAV) for r in RecordResult),
         AnswerReceived(token, QUESTION, ANSWER), TurnDone(token, AUDIO), TurnFailed(token, ERR),
         *(PlaybackFinished(token, r) for r in PlaybackResult),
@@ -204,12 +222,17 @@ def test_stale_tokens_are_ignored_in_every_state(situation):
     for stale in (token - 1, token + 1):
         for event in token_events(stale):
             assert machine.handle(event) == []
+    for stale in (PREPARE + 1, *([] if situation in PREPARING else [PREPARE])):
+        for event in (PrepareDone(stale, 99), PrepareFailed(stale, ERR)):
+            assert machine.handle(event) == []
     assert (machine.state, machine.session_id, machine.token) == (state, session, token)
 
 
+PREPARING = ("preparing", "unsent")  # PrepareConversation still runs
 EXPECTED_EVENTS = {
     "idle": (),
-    "preparing": (PrepareDone, PrepareFailed),
+    "preparing": (SpeechStarted, RecordingFinished),
+    "unsent": (AnswerReceived, TurnDone, TurnFailed, TimerKind.LONG_WAIT),
     "listening": (SpeechStarted, RecordingFinished),
     "thinking": (AnswerReceived, TurnDone, TurnFailed, TimerKind.LONG_WAIT),
     "speaking": (PlaybackFinished,),
@@ -245,7 +268,7 @@ def test_silence_after_a_question_is_a_normal_end_and_counts_per_conversation():
     machine.handle(TurnDone(machine.token, make_turn_result()))  # text only: the microphone opens again
     assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == end(EndReason.NO_SPEECH)
     machine.handle(Start(StartSource.WINDOW))
-    machine.handle(PrepareDone(machine.token, SID))
+    machine.handle(PrepareDone(machine._prepare_token, SID))
     machine.handle(SpeechStarted(machine.token))  # a noise that was no speech after all
     assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == fail(NOTHING_HEARD)
 
@@ -292,14 +315,14 @@ def test_invariants_hold_for_random_event_sequences(seed):
     rng = random.Random(seed)
     machine = Conversation()
     mic_open = in_conversation = False
-    started = ended = 0
+    started = ended = prepare = submitted = 0
     for _ in range(1500):
         token = machine.token - (rng.random() < 0.2)
         result = make_turn_result(answer_text=rng.choice(["", "Hi"]), answer_audio_path=rng.choice([None, MP3]),
                                   pending_actions=rng.choice([(), (ACTION,)]))
-        event = rng.choice([*token_events(token), TurnDone(token, result), ConfirmChoice(True), ConfirmChoice(False),
+        event = rng.choice([*token_events(token), PrepareFailed(prepare, ERR), TurnDone(token, result), ConfirmChoice(True), ConfirmChoice(False),
                             Toggle(StartSource.HOTKEY), Start(StartSource.WINDOW), Stop(StopSource.ESCAPE)]
-                           if rng.random() < 0.3 else [PrepareDone(token, SID), TurnDone(token, result),
+                           if rng.random() < 0.3 else [PrepareDone(prepare, SID), TurnDone(token, result),
                                                        RecordingFinished(token, RecordResult.SPEECH_ENDED, WAV),
                                                        PlaybackFinished(token, PlaybackResult.EOS),
                                                        Start(StartSource.WINDOW), ConfirmChoice(True)])
@@ -307,7 +330,14 @@ def test_invariants_hold_for_random_event_sequences(seed):
             if not mic_open:
                 continue  # the audio backend reports only a recording that runs
             mic_open = False
+        if isinstance(event, (AnswerReceived, TurnDone, TurnFailed)) and machine.unsent_recording:
+            continue  # no turn runs yet
         for effect in machine.handle(event):
+            if isinstance(effect, PrepareConversation):
+                prepare = effect.token
+            elif isinstance(effect, SubmitTurn):
+                assert effect.session_id == SID
+                submitted += 1
             if isinstance(effect, ConversationStarted):
                 assert not in_conversation
                 in_conversation, started = True, started + 1
@@ -324,5 +354,5 @@ def test_invariants_hold_for_random_event_sequences(seed):
                 in_conversation, ended = False, ended + 1
         assert mic_open == (machine.state is S.LISTENING)
         assert in_conversation == machine.active
-    assert started > 5
+    assert started > 5 and submitted > 5
     assert started - ended == machine.active

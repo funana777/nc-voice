@@ -82,7 +82,9 @@ class Conversation:
         self._design = design
         self._state = ConvState.IDLE
         self._token = 0
-        self._session_id: int | None = None
+        self._session_id: int | None = None  # None: the server is still being prepared
+        self._prepare_token: int | None = None  # of the running PrepareConversation
+        self._unsent: Path | None = None  # the user has spoken, but there is no session yet
         self._heard = False  # the user has spoken in this conversation
         self._voice_turn = True  # False while a confirmation turn is running
         self._answer_shown = False  # of the running turn: its text came before its speech
@@ -96,6 +98,11 @@ class Conversation:
     @property
     def session_id(self) -> int | None:
         return self._session_id
+
+    @property
+    def unsent_recording(self) -> Path | None:
+        """A finished recording that a later SubmitTurn will use."""
+        return self._unsent
 
     @property
     def token(self) -> int:
@@ -112,6 +119,8 @@ class Conversation:
         Events that the current state does not expect, and events with a stale
         token, change nothing and return [].
         """
+        if isinstance(event, (PrepareDone, PrepareFailed)):  # it runs beside the first recording
+            return self._prepared(event) if event.token == self._prepare_token else []
         if isinstance(event, _TOKEN_EVENTS) and event.token != self._token:
             return []
         if self._state is ConvState.IDLE:
@@ -122,11 +131,6 @@ class Conversation:
         if isinstance(event, (Stop, Toggle)):
             return self._stop()
         match self._state, event:
-            case ConvState.PREPARING, PrepareDone():
-                self._session_id = event.session_id
-                return self._listen()
-            case ConvState.PREPARING, PrepareFailed():
-                return self._fail(event.error)
             case ConvState.LISTENING, SpeechStarted():
                 return [SetStage(Stage.LISTENING, speech_detected=True)]
             case ConvState.LISTENING, RecordingFinished():
@@ -163,14 +167,20 @@ class Conversation:
         self._state = ConvState.IDLE
         self._session_id = None
         self._pending = ()
+        self._unsent = None
+
+    def _cancel_preparation(self) -> list[Effect]:
+        running, self._prepare_token = self._prepare_token is not None, None
+        return [CancelNetwork()] if running else []
 
     def _end(self, reason: EndReason) -> list[Effect]:
         self._reset()
-        return [StopPlayback(), PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
+        return [*self._cancel_preparation(), StopPlayback(), PlayEarcon(Earcon.GOODBYE), SetStage(Stage.IDLE), ConversationEnded(reason)]
 
     def _fail(self, error: AppError) -> list[Effect]:
         self._reset()
         return [
+            *self._cancel_preparation(),
             ShowError(error),
             PlayEarcon(Earcon.ERROR),
             SetStage(Stage.ERROR),
@@ -178,18 +188,29 @@ class Conversation:
         ]
 
     def _start(self, event: Toggle | Start) -> list[Effect]:
-        self._state = ConvState.PREPARING
+        """Listen at once: people go on talking right after the wake word, and what they say
+        while the server is being prepared must not get lost."""
         self._heard = False
+        self._prepare_token = self._next_token()
         return [
             ConversationStarted(event.source),
             StopPlayback(),  # the end of the conversation before
-            SetStage(Stage.STARTING),
-            PrepareConversation(self._next_token()),
+            SetStage(Stage.STARTING),  # until the microphone opens
+            PrepareConversation(self._prepare_token),
+            *self._listen(),
         ]
+
+    def _prepared(self, event: PrepareDone | PrepareFailed) -> list[Effect]:
+        self._prepare_token = None
+        if isinstance(event, PrepareFailed):
+            cancel: list[Effect] = [CancelRecording()] if self._state is ConvState.LISTENING else []
+            self._next_token()
+            return [*cancel, *self._fail(event.error)]
+        self._session_id = event.session_id
+        return self._submit_turn()
 
     def _stop(self) -> list[Effect]:
         cancel: list[Effect] = {
-            ConvState.PREPARING: [CancelNetwork()],
             ConvState.LISTENING: [CancelRecording()],
             ConvState.THINKING: [CancelNetwork()],
             ConvState.SPEAKING: [],
@@ -198,6 +219,8 @@ class Conversation:
         if self._state is ConvState.THINKING and not self._voice_turn and not self._answer_shown:
             # The server may already have the confirmation, and it cannot be taken back.
             cancel.append(ShowAssistantText(config.TEXT_CONFIRMED_ACTION))
+        elif self._unsent is not None:
+            cancel = []  # no turn is running yet, only the preparation: see _end
         self._next_token()
         return [*cancel, *self._end(EndReason.USER_STOP)]
 
@@ -207,7 +230,7 @@ class Conversation:
         return [SetStage(Stage.LISTENING), StartRecording(self._next_token())]
 
     def _recording_finished(self, result: RecordResult, path: Path | None) -> list[Effect]:
-        token = self._next_token()
+        self._next_token()
         if result is RecordResult.NO_SPEECH:
             if self._heard:
                 return self._end(EndReason.NO_SPEECH)  # the user has finished
@@ -217,18 +240,25 @@ class Conversation:
         if result is RecordResult.ERROR or path is None:
             kind = ErrorKind.MIC_UNAVAILABLE
             return self._fail(AppError(kind, config.ERROR_MESSAGES[kind]))
-        assert self._session_id is not None
         self._state = ConvState.THINKING
         self._heard = True
+        self._unsent = path
         self._voice_turn = True
         self._answer_shown = False
         self._long_waits = 0
         return [
             SayPhrase(Phrase.GOT_IT),
             SetStage(Stage.THINKING),
-            SubmitTurn(token, self._session_id, path),
+            *self._submit_turn(),
             *self._next_long_wait(),
         ]
+
+    def _submit_turn(self) -> list[Effect]:
+        """Once the user has spoken and there is a session: whichever comes last."""
+        if self._unsent is None or self._session_id is None:
+            return []
+        path, self._unsent = self._unsent, None
+        return [SubmitTurn(self._token, self._session_id, path)]
 
     def _show_answer(self, transcript: str | None, text: str) -> list[Effect]:
         """The texts of a turn, once: with AnswerReceived, else with TurnDone."""

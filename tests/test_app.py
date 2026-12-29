@@ -296,15 +296,14 @@ def test_closing_the_window_closes_the_microphone(make_app):
     assert not parts.audio.mic_open and not parts.window.get_visible()
 
 
-def test_missing_server_part_is_named_and_the_microphone_stays_off(make_app):
+def test_missing_server_part_is_named_and_the_microphone_is_closed(make_app):
     from test_window import shown_texts
 
     parts = make_app()
     parts.client.server_check = make_server_check(missing=[ServerPart.TEXT_TO_SPEECH])
     parts.app._toggle(StartSource.HOTKEY)
-    iterate(timeout=0.4)
-    assert "Text to speech is not set up on your server." in shown_texts(parts.window)
-    assert not any(call[0] == "start_recording" for call in parts.audio.calls)
+    assert iterate(lambda: "Text to speech is not set up on your server." in shown_texts(parts.window))
+    assert not parts.audio.mic_open and parts.client.count("run_voice_turn") == 0
 
 
 # ---- phrases ---------------------------------------------------------------
