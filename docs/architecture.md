@@ -1272,7 +1272,7 @@ are ignored in every state; so are events not listed for a state.
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)`, `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` | THINKING |
 | THINKING | `TimerFired(LONG_WAIT, tok)` | — | `SayPhrase(STILL_WORKING)`, and the timer for the next of `design.long_waits_ms`, if any. The timer is never cancelled by the machine: after the turn its token is stale | THINKING |
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, None)` | — | same as the ERROR row (a contract violation must not leave the machine in LISTENING with the mic closed) | IDLE |
-| LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | the user has spoken in this conversation | tok+; END(NO_SPEECH): silence ends the conversation with the goodbye earcon | IDLE |
+| LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | the user has spoken in this conversation, or started it with the wake word | tok+; END(NO_SPEECH): silence ends the conversation with the goodbye earcon | IDLE |
 | LISTENING | ↳ | not yet | tok+; FAIL(AppError(NOTHING_HEARD, ERROR_MESSAGES[NOTHING_HEARD])) (F21) | IDLE |
 | LISTENING | `RecordingFinished(tok, ERROR, _)` | — | tok+; FAIL(AppError(MIC_UNAVAILABLE, ERROR_MESSAGES[MIC_UNAVAILABLE])) | IDLE |
 | LISTENING | `RecordingFinished(tok, CANCELLED, _)` | — | tok+; END(USER_STOP) (should not happen with a current token; ending is safer than showing "Listening" with the mic closed) | IDLE |
@@ -1661,4 +1661,5 @@ Notes for parallel work:
 - **F21 (nothing heard):** silence means two things. After a question it is how the user ends a conversation.
   Before the first one it usually means that the microphone is wrong or too quiet, and ending with the goodbye sound
   would hide that. So `Conversation` remembers whether a recording with speech was submitted since the
-  start. If not, `NO_SPEECH` is the error `NOTHING_HEARD`: message, error sound, stage ERROR with "Try Again".
+  start. The wake word counts as heard too: the microphone works then, and a false start by a TV should end quietly.
+  If nothing was heard, `NO_SPEECH` is the error `NOTHING_HEARD`: message, error sound, stage ERROR with "Try Again".
