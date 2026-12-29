@@ -151,6 +151,7 @@ class Controller:
         self._recording: Path | None = None  # from start_recording until its on_done
         self._waiting_token: int | None = None  # StartRecording that cannot run yet
         self._recording_token: int | None = None  # of the recording whose result counts
+        self._started_at: float | None = None  # of the conversation, until its microphone first opens
         self._muted = False
         self._cue_played = False  # for the waiting StartRecording
         self._woken = False  # started by the wake word, and the microphone has not opened yet
@@ -281,6 +282,8 @@ class Controller:
             case PlayAnswer() | PlayEarcon() if self._phrase_timer is not None:
                 self._waiting_sound = effect
             case ConversationStarted(source=source):
+                log.info("Conversation started: %s", source.value)
+                self._started_at = self._clock()
                 self._woken = source is StartSource.WAKE_WORD
                 self._notify("conversation_started", source)
             case SetStage(stage=Stage.LISTENING, speech_detected=False):
@@ -337,6 +340,7 @@ class Controller:
                 log.exception("Observer %s failed in %s", type(observer).__name__, method)
 
     def _conversation_ended(self, effect: ConversationEnded) -> None:
+        log.info("Conversation ended: %s", effect.reason.value)
         for kind in list(self._timers):
             self._cancel_timer(kind)
         self._waiting_token = None
@@ -469,6 +473,9 @@ class Controller:
                 self._unlink(recorded)
             self._open_microphone_if_possible()  # a new conversation may be waiting for this one
 
+        if self._started_at is not None:  # what is said before this is lost
+            log.info("Opening the microphone %.1f s after the start", self._clock() - self._started_at)
+            self._started_at = None
         self._notify("stage_changed", Stage.LISTENING, False)
         try:
             config.ensure_private_dirs(self._recordings_dir)  # a cleaning tool may have removed the cache

@@ -827,6 +827,8 @@ class LevelVad:
     max(start_db, floor+margin), keep max(keep_db, floor+margin/2); -inf -> -120.
     - Levels that vary a lot during the calibration are a user who talks at once, not the room:
       they count as speech, and the lowest normal thresholds apply. One click is ignored.
+    - A level voice during the calibration looks like a noisy room. When the real, much quieter room shows,
+      what was heard since the start counts as speech (F22), unless it was steady or over with the calibration.
     - The floor follows the room down. A steady sound speech_above_noise_db below the speech counts
       as silence. A sound that is steady for steady_noise_ms is noise and is never submitted.
     - Short dips between syllables do not reset min_speech_ms."""
@@ -1662,3 +1664,11 @@ Notes for parallel work:
   Before the first one it usually means that the microphone is wrong or too quiet, and ending with the goodbye sound
   would hide that. So `Conversation` remembers whether a recording with speech was submitted since the
   start. If not, `NO_SPEECH` is the error `NOTHING_HEARD`: message, error sound, stage ERROR with "Try Again".
+- **F22 (already talking):** people often talk already while `LevelVad` measures the room, and a level voice looks
+  like a noisy room. When the real, much quieter room shows, what was heard since the start counts as speech.
+  A steady noise that stops is still not speech. After `end_silence_ms` of the quiet room, the start does not
+  count any more. The price: a loud noise that slowly fades at the start is more often taken for speech.
+- **F23 (why nothing was heard):** the log says for each recording how it ended, how long the microphone took to
+  deliver sound, the loudest level and the level at which speech started, at first and at the end. It also says
+  how long after the start of the conversation the microphone opened, and why the conversation ended.
+  Never what was said. A loudest level of -120 dB is digital silence: a muted or wrong input.

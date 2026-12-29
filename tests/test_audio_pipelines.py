@@ -7,6 +7,7 @@ import array
 import dataclasses
 import math
 import random
+import re
 import threading
 import time
 import wave
@@ -136,6 +137,26 @@ def test_no_speech_deletes_the_file(tmp_path):
     log, out = record(tmp_path, file_source(tmp_path / "in.wav"))
     assert log.calls == [(RecordResult.NO_SPEECH, None)]
     assert not out.exists()
+
+
+def test_a_recording_that_cannot_be_finalised_is_logged_as_an_error(tmp_path, caplog):
+    caplog.set_level("INFO", logger="nc_voice.audio")
+    log = Log()
+    recorder = Recorder(tmp_path / "x.wav", design=FAST, on_done=log.done)
+    recorder._path.write_bytes(b"")
+    recorder._result = RecordResult.SPEECH_ENDED
+    recorder._on_eos_timeout()
+    assert log.results == [(RecordResult.ERROR, None)]
+    assert "Recording: error after" in caplog.text and "speech_ended" not in caplog.text
+
+
+def test_the_log_says_why_nothing_was_heard(tmp_path, caplog):
+    caplog.set_level("INFO", logger="nc_voice.audio")
+    make_wav(tmp_path / "in.wav", [(300, 0), (2000, 0.004)])  # talking, but far too quiet
+    record(tmp_path, file_source(tmp_path / "in.wav"))
+    line, = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Recording: ")]
+    assert re.fullmatch(r"Recording: no_speech after \d\.\d s; first sound data after \d{1,3} ms; "
+                        r"loudest -(4|5)\d dB, speech started at -\d\d dB at first and -\d\d dB at the end", line), line
 
 
 def test_max_length(tmp_path):

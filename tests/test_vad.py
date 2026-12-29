@@ -150,6 +150,82 @@ def test_short_answer_right_after_the_microphone_opened(quiet_ms, peak):
     assert events[1][1] <= quiet_ms + 900 + DESIGN.end_silence_ms + 100
 
 
+@pytest.mark.parametrize("room", [-65, -50])
+@pytest.mark.parametrize("peak", [-15, -20, -25])
+def test_level_voice_while_the_room_is_measured_counts_as_speech(room, peak):
+    """The user talks when the microphone opens, and those words look like a noisy room."""
+    levels = steady(400, peak - 4, 2) + [level for level in talk(1500, peak) if level > peak - 12]
+    events, vad = run(levels + steady(4000, room, 1))
+    end = len(levels) * DESIGN.level_interval_ms
+    assert [e for e, _ in events] == [START, END], events
+    assert events[1][1] <= end + DESIGN.end_silence_ms + 100
+    assert vad.first_threshold > vad.onset_threshold()
+
+
+@pytest.mark.parametrize("ms", [400, 1000, 2500, 5000])
+def test_a_steady_noise_that_stops_is_not_speech(ms):
+    events, _ = run(steady(ms, -28, 1.5) + steady(9000 - ms, -60, 1))
+    assert events == [(NONE, DESIGN.no_speech_timeout_ms)]
+
+
+@pytest.mark.parametrize("ms", [150, 350, 450])
+def test_a_thump_when_the_microphone_opens_is_not_speech(ms):
+    """A door, or the end of the wake word: over when the room has been measured."""
+    thump = [-22.0 - i for i in range(ms // DESIGN.level_interval_ms)]
+    events, _ = run(thump + steady(9000 - ms, -60, 1))
+    assert events == [(NONE, DESIGN.no_speech_timeout_ms)]
+
+
+THUMP = [-22.0 - i for i in range(8)]  # 400 ms
+
+
+def test_a_thump_long_ago_does_not_end_the_next_utterance():
+    sentence = steady(1400, -60, 1) + [-30.0, -20.0, -21.0] + steady(150, -60, 1) + talk(2500, -20)
+    events, _ = run(THUMP + sentence + steady(3000, -60, 1))
+    end = 400 + len(sentence) * DESIGN.level_interval_ms
+    assert [e for e, _ in events] == [START, END]
+    assert end <= events[1][1] <= end + DESIGN.end_silence_ms + 100
+
+
+def test_a_thump_and_clicks_are_not_speech():
+    events, _ = run(THUMP + steady(1300, -60, 1) + ([-20.0] + steady(350, -60, 1)) * 3 + steady(9000, -60, 1))
+    assert events == [(NONE, DESIGN.no_speech_timeout_ms)]
+
+
+def test_speech_right_after_a_long_noise_is_heard():
+    levels = steady(2900, -28, 1) + talk(350, -20) + steady(200, -60) + talk(2500, -20)
+    events, _ = run(levels + steady(4000, -60, 1))
+    end = len(levels) * DESIGN.level_interval_ms
+    assert [e for e, _ in events] == [START, END]
+    assert end <= events[1][1] <= end + DESIGN.end_silence_ms + 100
+
+
+def test_loudest_includes_the_calibration():
+    """A sound in the first moments also proves that the microphone works."""
+    _, vad = run([-50.0] * 3 + [-math.inf] * 200)
+    assert vad.loudest == -50
+
+
+@pytest.mark.espeak
+@pytest.mark.parametrize("voice", ["en-us", "en-gb", "en-us+f3"])
+@pytest.mark.parametrize("text", ["summarise my unread mail please", "what is on my calendar today",
+                                  "cancel the meeting with the design team"])
+def test_microphone_opens_in_the_middle_of_a_sentence(tmp_path, voice, text):
+    wav = tmp_path / "s.wav"
+    subprocess.run(["espeak-ng", "-v", voice, "-s", "160", "-w", str(wav), text], check=True)
+    with wave.open(str(wav)) as w:
+        n = w.getframerate() * DESIGN.level_interval_ms // 1000
+        pcm = array.array("h", w.readframes(w.getnframes()))
+    rms = math.sqrt(sum(x * x for x in pcm) / len(pcm))
+    for speech_db in (-20, -25, -30):
+        gain = 10 ** (speech_db / 20) / rms
+        frames = [pcm[k:k + n] for k in range(0, len(pcm) - n + 1, n)]
+        levels = [max(-65.0, 20 * math.log10(max(1e-9, gain * math.sqrt(sum(x * x for x in f) / n)))) for f in frames]
+        for cut in range(0, 13):  # up to 600 ms are missing
+            events, _ = run(levels[cut:] + steady(9000, -65, 1))
+            assert [e for e, _ in events] == [START, END], (speech_db, cut, events)
+
+
 @pytest.mark.parametrize("room", [-60, -45, -33])
 def test_click_while_the_room_is_measured(room):
     """The key of the shortcut: no speech, and the room is still measured correctly."""

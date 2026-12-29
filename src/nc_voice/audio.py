@@ -15,6 +15,7 @@ import logging
 import math
 import struct
 import sys
+import time
 from collections import deque
 from pathlib import Path
 from typing import Callable
@@ -58,8 +59,9 @@ class LevelVad:
       ``min_speech_ms``, with short dips between syllables allowed. It goes on
       while the level is above ``max(keep_db, floor + margin / 2)`` and ends after
       ``end_silence_ms`` below. A single loud frame is a click and never counts.
-    * Noisy rooms: the floor follows the room down (somebody was already talking
-      while it was measured). Steady background noise after speech counts as
+    * Somebody was already talking while the room was measured: as soon as the real,
+      much quieter room shows, what was heard since the start counts as speech.
+    * Noisy rooms: the floor follows the room down. Steady background noise after speech counts as
       silence even above the keep threshold. A loud steady sound that lasts
       ``steady_noise_ms`` is noise, not speech, and becomes the new floor.
     """
@@ -81,6 +83,11 @@ class LevelVad:
         self._speech_level = SILENCE_DB
         self._varied = False  # the sound since the onset was not steady: real speech
         self._done = False
+        self._measured = SILENCE_DB  # the median of the calibration
+        self._unjudged: list[tuple[float, float]] = []  # time, level: perhaps speech taken for the room
+        self._quiet_since = 0.0  # when the last sound as loud as the calibration ended
+        self.first_threshold: float | None = None  # onset_threshold() right after the calibration
+        self.loudest = SILENCE_DB  # of all levels, also while the room was measured
 
     @property
     def speech_seen(self) -> bool:
@@ -108,8 +115,10 @@ class LevelVad:
             return None
         level = max(rms_db, SILENCE_DB) if math.isfinite(rms_db) else SILENCE_DB
         self._recent.append(level)
+        self.loudest = max(self.loudest, level)
         if t_ms <= self._design.calibration_ms:
             self._calibration.append((t_ms, level))
+            self._unjudged.append((t_ms, level))
             return None
         if self.noise_floor is None:
             event = self._end_calibration()
@@ -118,20 +127,62 @@ class LevelVad:
                 return event
         elif len(self._recent) == GAP_FRAMES:
             self.noise_floor = min(self.noise_floor, max(self._recent))
+        if self._unjudged:
+            self._unjudged.append((t_ms, level))
+            if self._was_speech(t_ms):
+                return VadEvent.SPEECH_STARTED
         if self._speech_start_ms is None:
             return self._feed_waiting(t_ms, level)
         return self._feed_speech(t_ms, level)
 
+    def _was_speech(self, t_ms: float) -> bool:
+        """Was the calibration a voice and not the room? Then speech has started.
+
+        The question comes up when the room is suddenly much quieter than it was measured. A steady
+        noise that stops is no voice, and neither is a sound that ends with the calibration (a door,
+        the end of the wake word). After ``end_silence_ms`` of the quiet room it is too late to ask."""
+        quiet = self._measured - CALIBRATION_RANGE_DB
+        if self._unjudged[-1][1] > quiet:
+            self._quiet_since = t_ms
+        elif t_ms - self._quiet_since >= self._design.end_silence_ms:
+            self._unjudged.clear()
+            return False
+        if max(self._recent) > quiet:
+            return False
+        threshold = self.onset_threshold()
+        loud = [level >= threshold for _, level in self._unjudged]
+        voice = [i for i, is_loud in enumerate(loud)  # without clicks: single loud frames
+                 if is_loud and any(loud[max(0, i - 1):i] + loud[i + 1:i + 2])]
+        if sum(self._unjudged[i][0] > self._design.calibration_ms for i in voice) < self._onset_frames:
+            return False
+        if self._is_steady([self._unjudged[i][1] for i in voice]):
+            return False
+        self._speech_start_ms = self._unjudged[voice[0]][0]
+        self._last_loud_ms = self._unjudged[voice[-1]][0]
+        self._previous_loud = False
+        self._varied = True
+        levels = [level for _, level in self._unjudged[voice[0]:]]
+        self._speech_level = max(min(levels[i:i + GAP_FRAMES]) for i in range(len(levels)))
+        self._levels.clear()
+        self._levels.extend(levels)
+        self._waiting.clear()
+        self._unjudged.clear()
+        return True
+
     def _end_calibration(self) -> VadEvent | None:
         """Set the noise floor; SPEECH_STARTED if the user was talking from the first moment."""
         levels = sorted(level for _, level in self._calibration) or [SILENCE_DB]
+        self._measured = levels[len(levels) // 2]
         without_click = levels[:-CLICK_FRAMES] or levels  # for example the key of the shortcut
         if without_click[-1] - levels[0] <= CALIBRATION_RANGE_DB:
-            self.noise_floor = min(levels[len(levels) // 2], self._design.noise_floor_max_db)
+            self.noise_floor = min(self._measured, self._design.noise_floor_max_db)
+            self.first_threshold = self.onset_threshold()
             return None
         # Not the room, but somebody who talks at once. Taken as noise, those levels would hide
         # the rest of the words. So count them as speech, with the lowest normal thresholds.
         self.noise_floor = min(levels[0], self._design.speech_start_db - self._design.noise_margin_db)
+        self.first_threshold = self.onset_threshold()
+        self._unjudged.clear()
         for t_ms, level in self._calibration:
             if self._feed_waiting(t_ms, level) is not None:
                 return VadEvent.SPEECH_STARTED
@@ -153,6 +204,7 @@ class LevelVad:
             self._levels.clear()
             self._levels.extend(x for t, x, _ in self._waiting if t >= loud_times[0])
             self._waiting.clear()
+            self._unjudged.clear()
             return VadEvent.SPEECH_STARTED
         if t_ms >= self._design.no_speech_timeout_ms:
             self._done = True
@@ -197,11 +249,13 @@ class LevelVad:
         """Median of the last ``frames`` levels if they are steady, else None."""
         if len(self._levels) < frames:
             return None
-        window = sorted(list(self._levels)[-frames:])
-        skip = STEADY_OUTLIERS if frames > 4 * STEADY_OUTLIERS else 0
-        if window[-1 - skip] - window[skip] > self._design.steady_range_db:
-            return None
-        return window[len(window) // 2]
+        window = list(self._levels)[-frames:]
+        return sorted(window)[len(window) // 2] if self._is_steady(window) else None
+
+    def _is_steady(self, levels: list[float]) -> bool:
+        levels = sorted(levels)
+        skip = STEADY_OUTLIERS if len(levels) > 4 * STEADY_OUTLIERS else 0
+        return levels[-1 - skip] - levels[skip] <= self._design.steady_range_db
 
     def _end(self, event: VadEvent) -> VadEvent:
         self._done = True
@@ -291,6 +345,8 @@ class Recorder:
         self._used = False
         self._announced = False
         self._levels_seen = 0
+        self._started = 0.0  # time.monotonic() of start()
+        self._opened_ms: float | None = None  # from start() to the first sound data
         self._levels_checked = 0
         self._stall_timer = 0
         self._eos_timer = 0
@@ -305,6 +361,7 @@ class Recorder:
         if self._used:
             raise RuntimeError("a Recorder can be started only once")
         self._used = True
+        self._started = time.monotonic()
         d = self._design
         encoder = ENCODER_FRAGMENTS[self._fmt].format(br=d.opus_bitrate)
         description = (
@@ -355,6 +412,8 @@ class Recorder:
             self._close(RecordResult.ERROR)
 
     def _on_level(self, s: Gst.Structure) -> None:
+        if self._opened_ms is None:
+            self._opened_ms = max(0.0, self._elapsed_ms() - self._design.level_interval_ms)
         self._levels_seen += 1
         if self._result is not None:
             return
@@ -392,6 +451,18 @@ class Recorder:
         self._close(self._result or RecordResult.ERROR, finalised=False)
         return GLib.SOURCE_REMOVE
 
+    def _elapsed_ms(self) -> float:
+        return (time.monotonic() - self._started) * 1000
+
+    def _log_summary(self, result: RecordResult) -> None:
+        """Why the app heard something or not. Only times and levels, never what was said."""
+        opened = "never" if self._opened_ms is None else f"after {self._opened_ms:.0f} ms"
+        last = self._vad.onset_threshold()
+        first = last if self._vad.first_threshold is None else self._vad.first_threshold
+        log.info("Recording: %s after %.1f s; first sound data %s; loudest %.0f dB, "
+                 "speech started at %.0f dB at first and %.0f dB at the end",
+                 result.value, self._elapsed_ms() / 1000, opened, self._vad.loudest, first, last)
+
     def _close(self, result: RecordResult, *, finalised: bool = True, later: bool = False) -> None:
         """Release the microphone, settle the file, then report."""
         for timer in (self._stall_timer, self._eos_timer):
@@ -408,6 +479,7 @@ class Recorder:
         if result in _KEEP_FILE and not finalised:
             if self._fmt is not AudioFormat.WAV or not _repair_wav(self._path):
                 result = RecordResult.ERROR
+        self._log_summary(result)
         path: Path | None = self._path
         if result not in _KEEP_FILE:
             self._path.unlink(missing_ok=True)

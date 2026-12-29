@@ -193,6 +193,26 @@ def test_failing_observer_does_not_stop_the_others(caplog):
     assert "observer bug" in caplog.text
 
 
+# --- the log ------------------------------------------------------------------------------
+
+
+def test_the_log_says_when_the_microphone_opened_and_why_it_ended(caplog):
+    caplog.set_level(logging.INFO, logger="nc_voice.controller")
+    app = App()
+    app.start()
+    app.handle(ESC)
+    caplog.clear()
+    app.handle(START)
+    app.now += 0.7  # the goodbye sound of the conversation before
+    app.quiet()
+    app.speak()
+    app.quiet()
+    assert app.audio.mic_open  # the second turn: not logged again
+    app.handle(ESC)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Conversation started: window", "Opening the microphone 0.7 s after the start", "Conversation ended: user_stop"]
+
+
 # --- F3 and F9: sounds and the microphone ----------------------------------------------------
 
 
