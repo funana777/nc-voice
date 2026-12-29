@@ -367,7 +367,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 **Tested by a person, on a real Ubuntu 26.04 desktop and a real production server:**
 
 - Whole conversations with a real microphone and a human voice
-- The wake word "Hey Nextcloud"
+- The wake word "Hey Nextcloud", and the "plop" after it
 - The short phrases while you wait
 - The keyboard shortcut that starts and stops a conversation
 - Mute and unmute during a conversation
@@ -404,7 +404,6 @@ Did you use this script before? Then everything keeps working. You do not need t
 - The mute shortcut **Alt+Super+M** on a real desktop
 - Mute during a call in another app
 - "Hey Nextcloud" on a computer with an ARM processor
-- The "plop" after "Hey Nextcloud" on a real desktop
 
 So on another computer or server, you can still find problems that we did not see.
 
