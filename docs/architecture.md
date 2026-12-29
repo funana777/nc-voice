@@ -355,6 +355,9 @@ ERROR_MESSAGES = {
     ErrorKind.ASSISTANT_DISABLED: "The Assistant is turned off for your account on your server.",
     ErrorKind.ASSISTANT_NOT_INSTALLED: "The Assistant app is not installed on your server.",
     ErrorKind.MIC_UNAVAILABLE: "Microphone not available.",
+    ErrorKind.NOTHING_HEARD: (
+        "I did not hear anything. Is the right microphone selected, and is it loud enough?"
+    ),
     ErrorKind.KEYRING: "Could not use the keyring.",
     ErrorKind.PROTOCOL: "Unexpected answer from your server.",
     ErrorKind.LOGIN_EXPIRED: "The login took too long. Please try again.",
@@ -1269,7 +1272,8 @@ are ignored in every state; so are events not listed for a state.
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, path)` | path not None | tok+; `SayPhrase(GOT_IT)`, `SetStage(THINKING)`, `SubmitTurn(tok, sid, path)`, `StartTimer(LONG_WAIT, design.long_waits_ms[0], tok)` | THINKING |
 | THINKING | `TimerFired(LONG_WAIT, tok)` | — | `SayPhrase(STILL_WORKING)`, and the timer for the next of `design.long_waits_ms`, if any. The timer is never cancelled by the machine: after the turn its token is stale | THINKING |
 | LISTENING | `RecordingFinished(tok, SPEECH_ENDED or MAX_LENGTH, None)` | — | same as the ERROR row (a contract violation must not leave the machine in LISTENING with the mic closed) | IDLE |
-| LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | — | tok+; END(NO_SPEECH): no speech at all ends the conversation with the goodbye earcon (first turn or later) | IDLE |
+| LISTENING | `RecordingFinished(tok, NO_SPEECH, _)` | the user has spoken in this conversation | tok+; END(NO_SPEECH): silence ends the conversation with the goodbye earcon | IDLE |
+| LISTENING | ↳ | not yet | tok+; FAIL(AppError(NOTHING_HEARD, ERROR_MESSAGES[NOTHING_HEARD])) (F21) | IDLE |
 | LISTENING | `RecordingFinished(tok, ERROR, _)` | — | tok+; FAIL(AppError(MIC_UNAVAILABLE, ERROR_MESSAGES[MIC_UNAVAILABLE])) | IDLE |
 | LISTENING | `RecordingFinished(tok, CANCELLED, _)` | — | tok+; END(USER_STOP) (should not happen with a current token; ending is safer than showing "Listening" with the mic closed) | IDLE |
 | LISTENING | `Stop` / `Toggle` | — | tok+; `CancelRecording()`, END(USER_STOP) | IDLE |
@@ -1477,7 +1481,7 @@ with `file_id`; Basic auth; `OCS-APIRequest`.
 | `tests/test_config.py` | WP1 | All names in 4.1 exist with the stated values. Every `Stage` has a `StageInfo`, every `Earcon` a spec, every `ErrorKind` a message, every `TrayState` an entry, every `ServerPart` a missing message. XDG functions honour env vars. `make_app_error` mapping (TaskFailed with and without a user message, MissingParts, unknown exception → INTERNAL without secrets). `session_title`. No gi import (`"gi" not in sys.modules` after a fresh-interpreter import of config, conversation, settings and cleanup; run as a subprocess). |
 | `tests/test_settings.py` | WP1 | Defaults when the file is missing or corrupt; round trip; mode 0600; atomic (no partial file on a simulated crash); refuses appPassword; `clear_account` keeps `wake_word_enabled`. |
 | `tests/test_worker.py` | WP1 | `submit` delivers the result and the exception on the main thread (GLib.MainLoop, `threading.current_thread()` check); GLibScheduler `call_later`/`cancel`/`call_every`. |
-| `tests/test_conversation.py` | WP1 | **One parametrised case per row of the section 5 table**, plus scenarios: three-turn happy path; no speech in the first turn → GOODBYE + END(NO_SPEECH); no speech in the third turn; Stop in each state (right cancel effect, then END); stale tokens ignored in each state; MAX_LENGTH submits; mic error → FAIL(MIC_UNAVAILABLE); missing parts never reach LISTENING; audio plus actions → SPEAKING then CONFIRMING; actions only → CONFIRMING; confirm → text-only answer → LISTENING; Cancel / Esc / timeout end without SubmitConfirmation; empty answer → TEXT_EMPTY_ANSWER; the invariants (mic only in LISTENING, exactly one ConversationEnded). |
+| `tests/test_conversation.py` | WP1 | **One parametrised case per row of the section 5 table**, plus scenarios: three-turn happy path; no speech in the first turn → FAIL(NOTHING_HEARD) (F21); no speech in the third turn; Stop in each state (right cancel effect, then END); stale tokens ignored in each state; MAX_LENGTH submits; mic error → FAIL(MIC_UNAVAILABLE); missing parts never reach LISTENING; audio plus actions → SPEAKING then CONFIRMING; actions only → CONFIRMING; confirm → text-only answer → LISTENING; Cancel / Esc / timeout end without SubmitConfirmation; empty answer → TEXT_EMPTY_ANSWER; the invariants (mic only in LISTENING, exactly one ConversationEnded). |
 | `tests/test_plaintext.py` | WP1 | F11 to F13: markers removed; names, calculations, lists, addresses, file patterns and code not damaged; text for speech (addresses, emoji, tables, cut at a sentence end); strange long text is not slow; action names. |
 | `tests/test_controller.py` | WP1 | Executes effects against the fakes: observer order; synchronous mic error inside `start_recording` is queued, not nested; recording file deleted after submit success *and* failure; answer file deleted after playback, for a stale TurnDone, and for Stop during THINKING; ledger entry added when the upload succeeded but generate failed; server check cached for 600 s and re-checked after an AUTH error; `CancelNetwork` sets the job's event; leftover temp files deleted at construction; `set_backend(None)` while active → END(USER_STOP). |
 | `tests/test_phrases.py` | WP1 | `PhraseCache`: fetched once, 0600/0700, order of the phrases, refresh after 30 days, failures, damaged files, logout and account switch while fetching. How phrases play (F14, F15) is in `test_controller.py`, `test_app.py` and `test_end_to_end.py`. |
@@ -1654,3 +1658,7 @@ Notes for parallel work:
   opens (F9, F19). It plays once, not at later turns, and not after a shortcut or a click. With a screen reader it replaces
   the first `LISTENING`. If the app was muted in between, it plays after unmuting. If the conversation
   cannot start, only the error sound plays.
+- **F21 (nothing heard):** silence means two things. After a question it is how the user ends a conversation.
+  Before the first one it usually means that the microphone is wrong or too quiet, and ending with the goodbye sound
+  would hide that. So `Conversation` remembers whether a recording with speech was submitted since the
+  start. If not, `NO_SPEECH` is the error `NOTHING_HEARD`: message, error sound, stage ERROR with "Try Again".
