@@ -104,6 +104,7 @@ class Earcon(enum.Enum):
     GOODBYE = "goodbye"  # the conversation ends normally
     ATTENTION = "attention"  # the agent waits for Confirm / Cancel
     LISTENING = "listening"  # with a screen reader: the microphone opens now
+    AWAKE = "awake"  # after the wake word: the microphone opens now
     ERROR = "error"  # the conversation ends with an error
 
 
@@ -234,6 +235,7 @@ class EarconSpec:
     """Sequence of (frequency_hz, duration_ms). frequency 0 = silence (rest)."""
 
     notes: tuple[tuple[float, int], ...]
+    glide: float = 1.0  # every note ends at this multiple of its frequency
 
 
 @dataclass(frozen=True)

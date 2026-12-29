@@ -49,8 +49,9 @@ the optional wake word (see Decisions). The app always shows when it is listenin
   as three words: "nextcloud" is not in the model's vocabulary, so Vosk silently
   drops it and the phrase would never match (tested). Trigger only on the full
   phrase "hey next cloud", never on "next cloud" or "hey next" alone. Nothing is sent to the
-  server until the phrase is heard; then the normal conversation starts, exactly
-  as if the hotkey was pressed. While wake-word listening is on, the app shows a
+  server until the phrase is heard; then the normal conversation starts, as if the hotkey was pressed.
+  One difference: a soft "plop" says when the user can speak, because they may not be looking
+  at the screen. It plays right before the microphone opens for the first time. While wake-word listening is on, the app shows a
   clear microphone indicator (tray icon state and the window when open). Wake-word
   listening pauses during a conversation, while muted and while the screen is locked, and
   resumes after it. The hotkey also works with the wake word switched off. Vosk is the only runtime dependency that is not an Ubuntu apt package.

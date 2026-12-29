@@ -824,7 +824,7 @@ def test_wake_word_starts_a_conversation(mics, monkeypatch, tmp_path, vosk_paths
             talk.set_property("mute", True)
             assert pump(lambda: observer.args_of("conversation_ended"), check)
             assert observer.args_of("assistant_text") == [("Hello.",)]
-            assert audio.files[0] in World.phrase_files() and audio.earcons == [Earcon.GOODBYE]
+            assert audio.files[0] in World.phrase_files() and audio.earcons == [Earcon.AWAKE, Earcon.GOODBYE]
             assert observer.args_of("conversation_ended") == [(EndReason.NO_SPEECH, None)]
             assert wake_word.status is WakeWordStatus.PAUSED  # the goodbye sound plays
             assert pump(lambda: wake_word.status is WakeWordStatus.LISTENING, check)

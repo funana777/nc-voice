@@ -752,6 +752,60 @@ def test_listening_cue_plays_before_the_microphone_opens():
     assert app.audio.mic_open and app.audio.violations == []
 
 
+def wake(app):
+    app.quiet()
+    app.handle(Start(StartSource.WAKE_WORD))
+
+
+def test_the_wake_word_gets_a_sound_when_the_user_can_speak():
+    runner = DeferredRunner()
+    app = App(runner=runner)
+    wake(app)
+    assert app.audio.earcons == []  # the server is asked first: too early to speak
+    runner.run_all()
+    assert app.audio.earcons == [Earcon.AWAKE] and not app.audio.mic_open
+    app.quiet()
+    assert app.audio.mic_open and app.audio.violations == []
+    app.speak()  # text-only answer
+    runner.run_all()
+    app.quiet()
+    app.quiet()
+    assert app.audio.mic_open and app.audio.earcons.count(Earcon.AWAKE) == 1  # not at the next turns
+    app.handle(ESC)
+    app.start()
+    runner.run_all()
+    assert app.audio.mic_open and app.audio.earcons.count(Earcon.AWAKE) == 1  # not after a click
+
+
+def test_with_a_screen_reader_the_wake_word_gets_one_sound_not_two():
+    app = App()
+    app.controller._listening_cue = lambda: True
+    wake(app)
+    app.quiet()
+    assert app.audio.mic_open and app.audio.earcons == [Earcon.AWAKE]
+    app.speak()
+    app.quiet()
+    app.quiet()
+    assert app.audio.mic_open and app.audio.earcons[-1] is Earcon.LISTENING
+
+
+def test_no_wake_sound_when_the_conversation_cannot_start():
+    app = App(login=False)
+    wake(app)
+    app.quiet()
+    assert app.audio.earcons == [Earcon.ERROR] and not app.audio.mic_open
+
+
+def test_stop_during_the_wake_sound():
+    app = App()
+    wake(app)
+    app.handle(ESC)
+    app.quiet()
+    assert app.audio.earcons == [Earcon.AWAKE, Earcon.GOODBYE] and not app.audio.mic_open
+    app.start()  # with a click: no sound left over from the wake word
+    assert app.audio.mic_open and app.audio.earcons.count(Earcon.AWAKE) == 1
+
+
 def test_a_backend_without_its_account_is_refused():
     """Its uploads could not be put into the ledger."""
     app = App(login=False)
@@ -1153,6 +1207,24 @@ def test_unmute_during_a_sound_waits_for_its_end():
     assert not app.audio.mic_open and Stage.MUTED not in app.stages
     app.quiet()
     assert app.audio.mic_open and app.audio.violations == []
+
+
+def test_muted_before_the_microphone_opened_the_wake_sound_comes_after_unmuting():
+    runner = DeferredRunner()
+    app = App(runner=runner)
+    wake(app)
+    app.controller.set_muted(True)
+    runner.run_all()
+    app.quiet()
+    assert app.audio.earcons == [] and app.stages[-1] is Stage.MUTED  # the user cannot speak yet
+    app.controller.set_muted(False)
+    assert app.audio.earcons == [Earcon.AWAKE]
+    app.quiet()
+    assert app.audio.mic_open
+    app.controller.set_muted(True)
+    app.controller.set_muted(False)
+    app.quiet()
+    assert app.audio.mic_open and app.audio.earcons == [Earcon.AWAKE]
 
 
 def test_unmute_plays_the_listening_sound_again():

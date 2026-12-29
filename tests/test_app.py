@@ -612,6 +612,9 @@ def test_wake_word_and_recording_never_share_the_microphone(make_app):
     parts = make_app(wake_word=True)
     assert parts.wake_word.status is WakeWordStatus.LISTENING
     parts.wake_word.on_detected()
+    assert parts.audio.earcons == [Earcon.AWAKE]  # "you can speak now", with both microphones closed
+    assert not parts.audio.mic_open and parts.wake_word.status is WakeWordStatus.PAUSED
+    finish_sounds(parts)
     assert parts.audio.mic_open and parts.wake_word.status is WakeWordStatus.PAUSED
     parts.escape()
     assert parts.wake_word.status is WakeWordStatus.PAUSED  # the goodbye sound still plays
@@ -663,6 +666,7 @@ def lock_screen(parts, locked: bool) -> None:
 def test_locked_screen_closes_the_microphone(make_app):
     parts = make_app(wake_word=True)
     parts.wake_word.on_detected()
+    finish_sounds(parts)
     assert parts.audio.mic_open
     lock_screen(parts, True)
     finish_sounds(parts)

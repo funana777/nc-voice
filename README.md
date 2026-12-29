@@ -212,7 +212,9 @@ You should see: a different icon in the top bar.
 
 **3. Say "Hey Nextcloud".**
 
-You should see: the window opens and listens.
+You should see: the window opens.
+
+You should hear: a soft "plop". **Now you can speak.** Before the plop, the microphone does not record you yet.
 
 ## What happens to your recordings
 
@@ -402,6 +404,7 @@ Did you use this script before? Then everything keeps working. You do not need t
 - The mute shortcut **Alt+Super+M** on a real desktop
 - Mute during a call in another app
 - "Hey Nextcloud" on a computer with an ARM processor
+- The "plop" after "Hey Nextcloud" on a real desktop
 
 So on another computer or server, you can still find problems that we did not see.
 

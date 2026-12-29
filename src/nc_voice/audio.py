@@ -512,7 +512,8 @@ def synth_earcon(spec: EarconSpec, design: EarconDesign = config.EARCONS) -> byt
     """Return the sound as S16LE mono PCM at ``design.sample_rate``.
 
     Every note is a sine with a soft second harmonic, a short attack and an
-    exponential decay. The loudest sample is at ``design.volume_dbfs``.
+    exponential decay. Its pitch glides evenly to ``spec.glide`` times its start.
+    The loudest sample is at ``design.volume_dbfs``.
     """
     rate = design.sample_rate
     attack = max(1, rate * design.attack_ms // 1000)
@@ -523,9 +524,11 @@ def synth_earcon(spec: EarconSpec, design: EarconDesign = config.EARCONS) -> byt
             wave.extend([0.0] * n)
             continue
         step = 2 * math.pi * frequency / rate
+        bend = math.log(spec.glide) / n
         for i in range(n):
+            angle = step * (math.expm1(bend * i) / bend if bend else i)
             envelope = min(1.0, i / attack) * math.exp(-4.0 * i / n)
-            wave.append(envelope * (math.sin(step * i) + design.second_harmonic * math.sin(2 * step * i)))
+            wave.append(envelope * (math.sin(angle) + design.second_harmonic * math.sin(2 * angle)))
     wave.extend([0.0] * (rate * design.tail_ms // 1000))
     peak = max((abs(x) for x in wave), default=0.0)
     gain = 32767 * 10 ** (design.volume_dbfs / 20) / peak if peak else 0.0

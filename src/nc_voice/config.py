@@ -104,6 +104,7 @@ EARCONS = EarconDesign(
         Earcon.GOODBYE: EarconSpec(((880.0, 110), (660.0, 110), (494.0, 220))),  # falling
         Earcon.ATTENTION: EarconSpec(((880.0, 120), (0.0, 70), (880.0, 120))),  # two equal beeps
         Earcon.LISTENING: EarconSpec(((988.0, 80),)),  # one short high beep
+        Earcon.AWAKE: EarconSpec(((380.0, 100),), glide=2.4),  # a soft plop, like a drop of water
         Earcon.ERROR: EarconSpec(((440.0, 160), (330.0, 260))),  # low falling
     },
 )

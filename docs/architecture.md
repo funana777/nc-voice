@@ -262,6 +262,7 @@ EARCONS = EarconDesign(sample_rate=48_000, volume_dbfs=-18.0, attack_ms=8, secon
         Earcon.GOODBYE:   EarconSpec(((880.0, 110), (660.0, 110), (494.0, 220))), # falling
         Earcon.ATTENTION: EarconSpec(((880.0, 120), (0.0, 70), (880.0, 120))),    # two equal beeps
         Earcon.LISTENING: EarconSpec(((988.0, 80),)),                             # one short high beep
+        Earcon.AWAKE:     EarconSpec(((380.0, 100),), glide=2.4),                 # a soft plop (F20)
         Earcon.ERROR:     EarconSpec(((440.0, 160), (330.0, 260))),               # low falling
     })
 EARCON_SETTLE_MS = 250   # an earcon counts as playing for its length plus this time (F9)
@@ -484,7 +485,8 @@ class Controller:
                  phrases: PhraseSource | None = None,   # None: always the soft sound
                  max_phrase_ms: int = config.PHRASES.max_play_ms) -> None
         # listening_cue: with a screen reader, Earcon.LISTENING plays before the microphone
-        # opens, because a spoken "Listening" would be recorded (F9 applies to it too)
+        # opens, because a spoken "Listening" would be recorded (F9 applies to it too).
+        # After the wake word, Earcon.AWAKE plays there instead, once (F20)
     def add_observer(self, observer: ConversationObserver) -> None
     def set_backend(self, backend: AssistantBackend | None, *, server: str | None = None,
                     user_id: str | None = None) -> None:
@@ -518,7 +520,7 @@ Effect execution (binding):
 | `ConversationStarted(src)` | `observer.conversation_started(src)` for all (app.py pauses the wake word **synchronously** here and presents the window). |
 | `SetStage(s, sd)` | `observer.stage_changed(s, sd)`. Exception: `LISTENING` is announced by `StartRecording`, at the moment the microphone really opens. While muted, `StartRecording` announces `MUTED` instead and waits (F19). |
 | `PrepareConversation(tok)` | `runner.submit(self._prepare, ok -> handle(PrepareDone(tok, sid)), err -> handle(PrepareFailed(tok, config.make_app_error(err))))`. `_prepare` (worker thread): backend is None -> raise `NotLoggedInError`. Stopped already -> `OperationCancelled` (also after the check). Reuse the cached `ServerCheck` if younger than `network.server_check_max_age_s` and `ok`; otherwise call `backend.check_server()` and cache it under a lock. If `not assistant_enabled`, raise `AssistantDisabledError`. If `missing`, raise `MissingPartsError(missing)`. Return `backend.create_session(config.session_title())`. |
-| `StartRecording(tok)` | Wait until no phrase and no earcon plays (its length plus `EARCON_SETTLE_MS`, F9) and the previous recorder has reported `on_done`. If `listening_cue()`, play `LISTENING` first and wait for its end. Then `observer.stage_changed(LISTENING, False)`; `config.ensure_private_dirs(recordings_dir)` (a cleaning tool may have removed the cache); `path = recordings_dir / f"{uuid4().hex}.{ext}"`; `audio.start_recording(path, lambda: handle(SpeechStarted(tok)), lambda r, p: handle(RecordingFinished(tok, r, p)))`. |
+| `StartRecording(tok)` | Wait until no phrase and no earcon plays (its length plus `EARCON_SETTLE_MS`, F9) and the previous recorder has reported `on_done`. After the wake word play `AWAKE` first (once, F20), else with `listening_cue()` play `LISTENING`, and wait for its end. Then `observer.stage_changed(LISTENING, False)`; `config.ensure_private_dirs(recordings_dir)` (a cleaning tool may have removed the cache); `path = recordings_dir / f"{uuid4().hex}.{ext}"`; `audio.start_recording(path, lambda: handle(SpeechStarted(tok)), lambda r, p: handle(RecordingFinished(tok, r, p)))`. |
 | `CancelRecording()` | `audio.cancel_recording()`. |
 | `SubmitTurn(tok, sid, path)` | `self._cancel = threading.Event()`; `runner.submit(lambda: backend.run_voice_turn(sid, path, answers_dir, cancel, self._on_uploaded, on_answer), ...)`. `on_answer(transcript, text)` posts `handle(AnswerReceived(tok, transcript, text))`. Both callbacks first `path.unlink(missing_ok=True)` (the recording is never kept locally), then `handle(TurnDone(tok, r))` / `handle(TurnFailed(tok, make_app_error(e)))`. `OperationCancelled` is delivered as `TurnFailed` too (the token is already stale, so it is ignored). |
 | `SubmitConfirmation(tok, sid, c)` | Same, with `backend.run_confirmation_turn(sid, c, answers_dir, cancel, on_answer)`. |
@@ -864,6 +866,7 @@ class Player:
 def synth_earcon(spec: EarconSpec, design: EarconDesign = config.EARCONS) -> bytes:
     """S16LE mono PCM at design.sample_rate: per note sine + second_harmonic*2nd harmonic,
     attack_ms linear attack, exp(-4 t/n) decay, peak volume_dbfs; frequency 0 -> silence;
+    the pitch of each note glides to spec.glide times its start;
     tail_ms silence at the end."""
 
 class GstAudioBackend:  # implements types.AudioBackend
@@ -1369,7 +1372,8 @@ shows the text at once and stays in **Thinking** for this time, at most about 30
    `WAKE_WORD`, and the window shows a pill. **Nothing is sent to the server.**
 4. On detection: `controller.handle(Start(StartSource.WAKE_WORD))`. `ConversationStarted`
    pauses the listener synchronously (mic released) before `PrepareConversation`, so only
-   one capture stream is open at a time. From here on the flow is identical to the hotkey.
+   one capture stream is open at a time. From here on the flow is identical to the hotkey, except for
+   the `AWAKE` sound before the microphone opens (F20).
 5. On `ConversationEnded`: when the goodbye or error sound has ended, `resume()`, and detections are ignored for 1.5 s.
    While muted (F19) or behind the lock screen (F10) it stays paused.
 6. On app start with `wake_word_enabled` true: `enable()` runs after login. If vosk or the
@@ -1484,7 +1488,7 @@ with `file_id`; Basic auth; `OCS-APIRequest`.
 | `tests/test_keyring.py` | WP2 | marker `keyring`: real gnome-keyring async store/lookup/overwrite/clear; accounts kept apart; clear on empty → no error. |
 | `tests/test_vad.py` | WP3 | The `LevelVad` cases from audio research test A: start and end times, a 700 ms pause does not end, a 100 ms click is ignored, no_speech at 8 s, max_length at 30 s, noisy room (-34 dB floor) adapts, -inf handled, calibration lock. |
 | `tests/test_audio_pipelines.py` | WP3 | marker `gst`: `Recorder` with an `audiotestsrc`-based voice simulation gives SPEECH_ENDED and a valid 16 kHz mono WAV; NO_SPEECH gives `None` and the file is deleted; cancel gives CANCELLED; a failing source gives a synchronous ERROR; after every result the pipeline is None or NULL; `Player` EOS and stop with `fakesink sync=true`; `GstAudioBackend` honours the AudioBackend contract (exactly one on_done, MainThread, RuntimeError on a double start). |
-| `tests/test_earcons.py` | WP3 | `synth_earcon` length = sum of notes + tail, peak ≈ -18 dBFS ±1 dB, a 0 Hz note is silent; each earcon plays to `fakesink` and reaches EOS (marker `gst`). |
+| `tests/test_earcons.py` | WP3 | `synth_earcon` length = sum of notes + tail, peak ≈ -18 dBFS ±1 dB, a 0 Hz note is silent, a glide ends at its pitch; each earcon plays to `fakesink` and reaches EOS (marker `gst`). |
 | `tests/test_wakeword.py` | WP3 | `phrase_detected` table (including the vt.py outputs above); `model_installed`; `Downloader` against a local HTTP server, with small Python-only packages: sha mismatch, zip-slip, full disk, cancel and a crashing engine leave nothing behind; success moves engine and model into place together; `WakeWordService.enable` → NOT_DOWNLOADED or UNSUPPORTED. Markers `vosk` + `espeak` + `gst`: espeak-ng synthesises "hey next cloud" → WAV → `source_desc` = `filesrc location=... ! wavparse` → detected; "next cloud" and "hey next" → not detected; pause releases the pipeline (NULL). |
 | `tests/test_hotkey.py` | WP4 | `GSETTINGS_BACKEND=keyfile` plus `GSETTINGS_SCHEMA_DIR` with minimal schemas compiled from `tests/data/schemas/*.gschema.xml` (own minimal copies of the media-keys, custom-keybinding and wm.keybindings keys; skip if `glib-compile-schemas` is missing): conflict with Super+Space; default free; install is idempotent and keeps a user's `custom0`; uninstall restores; installing on a conflict changes nothing. |
 | `tests/test_autostart.py` | WP4 | enable and disable are idempotent; Exec quoting with a space and `$`; the file passes `Gio.DesktopAppInfo.new_from_filename`. |
@@ -1643,3 +1647,10 @@ Notes for parallel work:
   switch. `--toggle-mute` never starts the app. A held key must not flip the state back and forth: the
   window acts once per press of Ctrl+M. GNOME repeats custom shortcuts, so an unmute within
   `MUTE_REPEAT_S` after the last `--toggle-mute` is ignored; a mute never is.
+- **F20 (sound after the wake word):** a conversation that the wake word started plays `Earcon.AWAKE`, a soft
+  plop, right before the microphone opens for the first time. It means "you can speak now", so it does not play
+  at the detection: the server check and the new chat session come first, and nothing is recorded in that time.
+  It is a job of the `Controller`, like `listening_cue`: only the `Controller` knows when the microphone really
+  opens (F9, F19). It plays once, not at later turns, and not after a shortcut or a click. With a screen reader it replaces
+  the first `LISTENING`. If the app was muted in between, it plays after unmuting. If the conversation
+  cannot start, only the error sound plays.

@@ -53,6 +53,15 @@ def test_pitch():
     assert rising == pytest.approx(100, abs=2)
 
 
+def test_glide():
+    """The pitch ends at glide times its start, so the sound has as many waves as its mean pitch."""
+    pcm = samples(EarconSpec(((400.0, 200),), glide=2.0))[: RATE // 5]
+    crossings = [i for i, (a, b) in enumerate(zip(pcm, pcm[1:])) if a < 0 <= b]
+    assert len(crossings) == pytest.approx(400 * 0.2 / math.log(2), abs=2)
+    assert RATE / (crossings[1] - crossings[0]) == pytest.approx(400, rel=0.05)
+    assert RATE / (crossings[-1] - crossings[-2]) == pytest.approx(800, rel=0.05)
+
+
 def wait_until(condition, timeout_s=5.0) -> bool:
     context, end = GLib.MainContext.default(), time.monotonic() + timeout_s
     while not condition() and time.monotonic() < end:

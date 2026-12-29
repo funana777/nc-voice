@@ -66,6 +66,7 @@ from .types import (
     SpeechStarted,
     Stage,
     StartRecording,
+    StartSource,
     StartTimer,
     Stop,
     StopPlayback,
@@ -108,8 +109,9 @@ class Controller:
         phrases: PhraseSource | None = None,
         max_phrase_ms: int = config.PHRASES.max_play_ms,
     ) -> None:
-        """``listening_cue`` says whether a sound tells the user that the microphone opens:
-        with a screen reader, which cannot say it without being recorded."""
+        """``listening_cue`` says whether a sound tells the user every time that the microphone
+        opens: with a screen reader, which cannot say it without being recorded. After the
+        wake word a sound always does, once: the user may not be looking at the screen."""
         self._audio = audio
         self._runner = runner
         self._scheduler = scheduler
@@ -151,6 +153,7 @@ class Controller:
         self._recording_token: int | None = None  # of the recording whose result counts
         self._muted = False
         self._cue_played = False  # for the waiting StartRecording
+        self._woken = False  # started by the wake word, and the microphone has not opened yet
         self._earcon_timers: set[int] = set()  # one per earcon that is still playing
         self._quiet_callbacks: list[Callable[[], None]] = []
 
@@ -278,6 +281,7 @@ class Controller:
             case PlayAnswer() | PlayEarcon() if self._phrase_timer is not None:
                 self._waiting_sound = effect
             case ConversationStarted(source=source):
+                self._woken = source is StartSource.WAKE_WORD
                 self._notify("conversation_started", source)
             case SetStage(stage=Stage.LISTENING, speech_detected=False):
                 pass  # shown by _open_microphone: StartRecording follows, but may have to wait
@@ -436,10 +440,12 @@ class Controller:
             return
         if self._recording is not None:
             return
-        if self._listening_cue() and not self._cue_played:
+        if not self._cue_played and (self._woken or self._listening_cue()):
             self._cue_played = True
-            self._play_earcon(Earcon.LISTENING)  # calls this again when it has finished
+            # Calls this again when it has finished.
+            self._play_earcon(Earcon.AWAKE if self._woken else Earcon.LISTENING)
             return
+        self._woken = False
         token, self._waiting_token = self._waiting_token, None
         path = self._recordings_dir / f"{uuid4().hex}.{self._extension}"
         self._recording = path
