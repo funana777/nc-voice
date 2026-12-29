@@ -250,6 +250,16 @@ def test_silence_after_a_question_is_a_normal_end_and_counts_per_conversation():
     assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == fail(NOTHING_HEARD)
 
 
+def test_silence_after_the_wake_word_is_a_normal_end():
+    machine = Conversation()
+    machine.handle(Start(StartSource.WAKE_WORD))  # it was heard, so the microphone works
+    machine.handle(PrepareDone(machine.token, SID))
+    assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == end(EndReason.NO_SPEECH)
+    machine.handle(Start(StartSource.WINDOW))
+    machine.handle(PrepareDone(machine.token, SID))
+    assert machine.handle(RecordingFinished(machine.token, RecordResult.NO_SPEECH, None)) == fail(NOTHING_HEARD)
+
+
 def test_new_conversation_does_not_inherit_pending_actions():
     machine = machine_in("speaking_actions")
     machine.handle(Stop(StopSource.ESCAPE))

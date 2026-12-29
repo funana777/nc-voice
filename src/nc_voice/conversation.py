@@ -50,6 +50,7 @@ from .types import (
     Stage,
     Start,
     StartRecording,
+    StartSource,
     StartTimer,
     Stop,
     StopPlayback,
@@ -83,7 +84,7 @@ class Conversation:
         self._state = ConvState.IDLE
         self._token = 0
         self._session_id: int | None = None
-        self._heard = False  # the user has spoken in this conversation
+        self._heard = False  # the user was heard in this conversation, or called it with the wake word
         self._voice_turn = True  # False while a confirmation turn is running
         self._answer_shown = False  # of the running turn: its text came before its speech
         self._long_waits = 0  # of the running turn: how many of long_waits_ms have a timer
@@ -179,7 +180,7 @@ class Conversation:
 
     def _start(self, event: Toggle | Start) -> list[Effect]:
         self._state = ConvState.PREPARING
-        self._heard = False
+        self._heard = event.source is StartSource.WAKE_WORD  # then the microphone works
         return [
             ConversationStarted(event.source),
             StopPlayback(),  # the end of the conversation before
